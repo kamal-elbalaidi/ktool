@@ -1,0 +1,54 @@
+[package]
+name = "ktool"
+version = "1.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Ktool — convert and merge images, video, audio and documents"
+license = "MIT"
+
+[[bin]]
+name = "ktool"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = [
+    "glow",
+    "default_fonts",
+    "system_fonts",
+    "accesskit",
+    "x11",
+    "wayland",
+    "persistence",
+] }
+egui = "0.38"
+image = { version = "0.25", default-features = false, features = [
+    "png",
+    "jpeg",
+    "bmp",
+    "tiff",
+    "gif",
+    "webp",
+    "ico",
+    "pnm",
+    "qoi",
+    "tga",
+    "ff",
+    "dds",
+] }
+rfd = "0.18"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+lopdf = "0.48"
+pdf-extract = "0.12"
+hayro = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dirs = "6"
+chrono = "0.4"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
+
+[profile.dev]
+opt-level = 1

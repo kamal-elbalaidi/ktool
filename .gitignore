@@ -1,0 +1,25 @@
+# Craft Anything working files (evidence, checks, logs) — not part of Ktool
+/attachments/
+/capture/
+/checks/
+/inbox/
+/investigation.cany/
+/pinned/
+/reference/
+/build-activity.log
+/craft.json
+/feed.json
+/transcript.json
+/usage.json
+
+# Rust build output
+/app/target/
+
+# Generated verification screenshots
+/app/shots/
+
+# Local editor / OS clutter
+*.log
+.DS_Store
+Thumbs.db
+desktop.ini
