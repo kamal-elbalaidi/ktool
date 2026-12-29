@@ -44,6 +44,11 @@ Download the file for your operating system, then run it.
    sudo pacman -S base-devel pkgconf libx11 wayland libxkbcommon openssl
    ```
 
+   **Void Linux:**
+   ```bash
+   sudo xbps-install -S rust cargo base-devel pkg-config libX11-devel wayland-devel libxkbcommon-devel openssl-devel
+   ```
+
 3. Clone the project and build it:
 
    ```bash
