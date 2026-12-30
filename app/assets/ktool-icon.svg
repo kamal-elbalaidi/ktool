@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<defs>
+  <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#10132f"/><stop offset="1" stop-color="#080a1e"/></linearGradient>
+  <linearGradient id="k" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#d6c3ff"/><stop offset="1" stop-color="#7542ff"/></linearGradient>
+  <linearGradient id="orbit" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#c24cff"/><stop offset=".55" stop-color="#765dff"/><stop offset="1" stop-color="#24caff"/></linearGradient>
+  <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#5544a7"/><stop offset="1" stop-color="#153d79"/></linearGradient>
+</defs>
+<rect width="1024" height="1024" rx="230" fill="url(#bg)"/>
+<rect x="82" y="82" width="860" height="860" rx="210" fill="#171a42" stroke="#9b5cff" stroke-width="12"/>
+<ellipse cx="515" cy="510" rx="345" ry="178" fill="none" stroke="url(#orbit)" stroke-width="24" transform="rotate(-13 515 510)"/>
+<path d="M320 260h135v205l225-205h155L595 495l230 265H660L455 535v225H320z" fill="url(#k)"/>
+<g stroke="#c8b8ff" stroke-width="6">
+ <rect x="700" y="160" width="190" height="155" rx="38" fill="url(#tile)"/>
+ <rect x="735" y="345" width="180" height="150" rx="38" fill="url(#tile)"/>
+ <rect x="710" y="530" width="180" height="150" rx="38" fill="url(#tile)"/>
+</g>
+<path d="M765 205v65l58-33z" fill="#f5efff"/>
+<rect x="778" y="382" width="92" height="73" rx="12" fill="none" stroke="#e1f0ff" stroke-width="8"/>
+<circle cx="805" cy="407" r="9" fill="#e1f0ff"/>
+<path d="m786 445 34-29 21 19 16-15 13 25" fill="none" stroke="#e1f0ff" stroke-width="8"/>
+<path d="m760 575 82 62m0-62-82 62" stroke="#ebe2ff" stroke-width="12" stroke-linecap="round"/>
+<path d="m884 112 15 39 39 15-39 15-15 39-15-39-39-15 39-15z" fill="#78dcff"/>
+</svg>

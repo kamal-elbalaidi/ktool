@@ -32,6 +32,8 @@ pub struct Launch {
     /// drops files onto the Ktool icon. They land straight in the tray.
     pub files: Vec<PathBuf>,
     pub empty: bool,
+    /// Text / UI scale override, used when checking larger font sizes.
+    pub font_scale: Option<f32>,
 }
 
 fn main() -> eframe::Result {
@@ -39,9 +41,11 @@ fn main() -> eframe::Result {
     let screenshot = launch.shot.is_some();
 
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([1280.0, 820.0])
-        .with_min_inner_size([980.0, 660.0])
-        .with_title("Ktool");
+        .with_inner_size([480.0, 700.0])
+        .with_resizable(false)
+        .with_maximize_button(false)
+        .with_title("Ktool")
+        .with_icon(app_icon());
 
     if screenshot {
         viewport = viewport.with_active(false);
@@ -51,9 +55,26 @@ fn main() -> eframe::Result {
         }
     }
 
+    // Ktool keeps its settings (including the text size) in settings.json. egui's
+    // own memory is not persisted, and the session file is cleared on every
+    // launch: a stored zoom factor or window size would make the fixed 480×700
+    // window open at a different physical size on the next start.
+    let session_path = dirs::config_dir().map(|dir| {
+        let dir = dir.join("Ktool");
+        let _ = std::fs::create_dir_all(&dir);
+        let session = dir.join("session.ron");
+        let _ = std::fs::remove_file(&session);
+        // Drop the UI cache written by earlier versions as well.
+        let _ = std::fs::remove_file(dir.join("layout.ron"));
+        session
+    });
+
     let native_options = eframe::NativeOptions {
         viewport,
         renderer: eframe::Renderer::Glow,
+        centered: true,
+        persist_window: false,
+        persistence_path: session_path,
         ..Default::default()
     };
 
@@ -110,8 +131,10 @@ where
             }
             "--view" => {
                 launch.view = match args.next().as_deref() {
+                    Some("print") => Some(View::Print),
                     Some("tools") => Some(View::Tools),
                     Some("activity") => Some(View::Activity),
+                    Some("notifications") => Some(View::Notifications),
                     Some("settings") => Some(View::Settings),
                     _ => Some(View::Studio),
                 };
@@ -155,6 +178,11 @@ where
             "--angle" => {
                 if let Some(value) = args.next() {
                     launch.angle = value.parse::<f32>().ok();
+                }
+            }
+            "--font-scale" => {
+                if let Some(value) = args.next() {
+                    launch.font_scale = value.parse::<f32>().ok();
                 }
             }
             "--format" | "--out-format" => {
@@ -213,7 +241,7 @@ fn install_fonts(ctx: &egui::Context) {
     use egui::{FontData, FontDefinitions, FontFamily, FontTweak};
 
     let inter: &'static [u8] = include_bytes!("../assets/Inter.ttf");
-    let arabic: &'static [u8] = include_bytes!("../assets/NotoSansArabic.ttf");
+    let arabic: &'static [u8] = include_bytes!("../assets/Cairo.ttf");
 
     let face = |bytes: &'static [u8], weight: f32| {
         Arc::new(FontData {
@@ -266,4 +294,21 @@ fn install_fonts(ctx: &egui::Context) {
     );
 
     ctx.set_fonts(fonts);
+}
+
+/// The window / taskbar icon, taken from the project's multi-size `.ico`.
+fn app_icon() -> Arc<egui::IconData> {
+    let bytes: &'static [u8] = include_bytes!("../assets/ktool-icon.ico");
+    match image::load_from_memory(bytes) {
+        Ok(image) => {
+            let rgba = image.to_rgba8();
+            let (width, height) = rgba.dimensions();
+            Arc::new(egui::IconData {
+                rgba: rgba.into_raw(),
+                width,
+                height,
+            })
+        }
+        Err(_) => Arc::new(egui::IconData::default()),
+    }
 }

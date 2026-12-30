@@ -10,9 +10,10 @@ use eframe::egui;
 
 use crate::i18n::{self, Lang};
 use crate::model::{
-    demo_files, FileItem, FileKind, JobSettings, LogEntry, Operation, OutputFormat, Prefs,
-    ResizeSettings, Tab, TextFormat, View,
+    demo_files, snap_font_scale, FileItem, FileKind, JobSettings, LogEntry, Operation,
+    OutputFormat, Prefs, ResizeSettings, Tab, TextFormat, View,
 };
+use crate::ops::print::{self, PrintKind};
 use crate::ops::{self, JobOutcome};
 use crate::theme::{self, Accent, Palette, ThemeMode};
 use crate::Launch;
@@ -20,6 +21,45 @@ use crate::Launch;
 pub enum JobMsg {
     Progress { done: usize, total: usize, name: String },
     Finished { outcome: JobOutcome, op: Operation },
+}
+
+/// One file waiting in the print queue.
+#[derive(Clone)]
+pub struct PrintItem {
+    pub path: PathBuf,
+    pub name: String,
+    pub kind: PrintKind,
+}
+
+impl PrintItem {
+    pub fn new(path: PathBuf) -> Option<Self> {
+        let kind = print::print_kind(&path)?;
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| name.to_owned())
+            .unwrap_or_else(|| path.to_string_lossy().to_string());
+        Some(Self { path, name, kind })
+    }
+}
+
+pub enum PrintMsg {
+    Progress { done: usize, total: usize, name: String },
+    Finished {
+        ok: usize,
+        failed: Vec<(String, String)>,
+        printer: Option<String>,
+    },
+}
+
+/// One entry in the Notifications view. Every toast raised by Ktool is also
+/// kept here so nothing disappears before it has been read.
+#[derive(Clone)]
+pub struct Notice {
+    pub message: String,
+    pub time: String,
+    pub ok: bool,
+    pub read: bool,
 }
 
 pub struct ShotState {
@@ -130,6 +170,23 @@ pub struct KtoolApp {
     pub progress: Option<(usize, usize, String)>,
     pub log: Vec<LogEntry>,
     pub toast: Option<(String, f64, bool)>,
+    /// Text / UI scale chosen in Settings, applied as egui's zoom factor.
+    pub font_scale: f32,
+    pub print_queue: Vec<PrintItem>,
+    pub printing: bool,
+    pub print_progress: Option<(usize, usize, String)>,
+    print_rx: Option<Receiver<PrintMsg>>,
+    /// Notifications shown in the bell panel, newest first.
+    pub notifications: Vec<Notice>,
+    /// Printer picked in the Print view; `None` means the system default.
+    pub printer_choice: Option<String>,
+    pub printers: Vec<print::Printer>,
+    pub printers_loading: bool,
+    pub printer_error: Option<String>,
+    pub printer_menu_open: bool,
+    printers_rx: Option<Receiver<Result<Vec<print::Printer>, String>>>,
+    /// The project's icon, drawn beside the wordmark in the top bar.
+    pub logo: Option<egui::TextureHandle>,
     rx: Option<Receiver<JobMsg>>,
     pub shot: Option<ShotState>,
 }
@@ -151,6 +208,11 @@ impl KtoolApp {
             default_output_dir()
         };
         let tab = launch.tab.unwrap_or(Tab::Images);
+        let font_scale = launch
+            .font_scale
+            .map(snap_font_scale)
+            .unwrap_or_else(|| snap_font_scale(prefs.font_scale));
+        let view = launch.view.unwrap_or(View::Studio);
         let files = if !launch.files.is_empty() && !launch.empty {
             // Real files were handed to the app; they are added right below.
             Vec::new()
@@ -164,7 +226,7 @@ impl KtoolApp {
             theme,
             accent,
             palette: Palette::make(theme, accent),
-            view: launch.view.unwrap_or(View::Studio),
+            view,
             files,
             tab,
             image_op: Operation::Convert,
@@ -218,6 +280,23 @@ impl KtoolApp {
             progress: None,
             log: Vec::new(),
             toast: None,
+            font_scale,
+            print_queue: Vec::new(),
+            printing: false,
+            print_progress: None,
+            print_rx: None,
+            notifications: Vec::new(),
+            printer_choice: if screenshot {
+                None
+            } else {
+                prefs.printer.clone().filter(|name| !name.trim().is_empty())
+            },
+            printers: Vec::new(),
+            printers_loading: false,
+            printer_error: None,
+            printer_menu_open: false,
+            printers_rx: None,
+            logo: load_logo(&cc.egui_ctx),
             rx: None,
             shot: None,
         };
@@ -225,14 +304,27 @@ impl KtoolApp {
         // Files dropped onto the Ktool icon (or passed on the command line)
         // land straight in the tray, and the wheel follows their kind.
         if !launch.empty && !launch.files.is_empty() {
-            app.add_files(launch.files.clone(), &cc.egui_ctx);
+            if view == View::Print {
+                app.add_print_files(launch.files.clone(), &cc.egui_ctx);
+            } else {
+                app.add_files(launch.files.clone(), &cc.egui_ctx);
+            }
         }
 
         if screenshot {
-            if let Some(view) = launch.view
-                && view == View::Activity
-            {
+            if !(view == View::Notifications && launch.empty) {
+                app.seed_demo_notices();
+            }
+            if view == View::Activity {
                 app.seed_demo_log();
+            }
+            if view == View::Print && launch.empty {
+                // `--empty` keeps the queue empty for the empty-state shot.
+            } else if view == View::Print {
+                app.seed_demo_print();
+            }
+            if view == View::Print {
+                app.seed_demo_printers();
             }
             if let Some(path) = launch.shot {
                 app.shot = Some(ShotState {
@@ -245,6 +337,7 @@ impl KtoolApp {
         }
 
         theme::apply(&cc.egui_ctx, theme, accent);
+        cc.egui_ctx.set_zoom_factor(app.font_scale);
         if let Some(format) = launch.format
             && format.is_image()
         {
@@ -261,13 +354,32 @@ impl KtoolApp {
         if let Some(mode) = launch.resize_mode {
             app.resize.mode = mode;
         }
+        if app.tab == Tab::Images && app.image_op == Operation::Compress {
+            app.ensure_compress_defaults();
+        }
         if launch.op == Some(Operation::Resize) && matches!(app.tab, Tab::Images | Tab::Video) {
             app.resize_popup = true;
             if launch.angle.is_some() {
                 app.angle = launch.angle.unwrap_or(0.0).clamp(-180.0, 180.0);
             }
         }
+        if !screenshot {
+            app.refresh_printers(&cc.egui_ctx);
+        }
         app
+    }
+
+    /// Compression only shrinks files as a quality-controlled JPEG, so picking
+    /// Compress always lands on JPEG and on a quality that actually saves
+    /// space instead of carrying over an uncompressed or near-lossless choice.
+    pub fn ensure_compress_defaults(&mut self) {
+        if self.tab != Tab::Images || self.image_op != Operation::Compress {
+            return;
+        }
+        self.format_image = OutputFormat::Jpeg;
+        if self.quality > 85 {
+            self.quality = 82;
+        }
     }
 
     /// Keeps the editor preview in sync with the first target file. Called
@@ -411,6 +523,11 @@ impl KtoolApp {
             Tab::Images => {
                 if self.image_op == Operation::ToPdf {
                     &[]
+                } else if self.image_op == Operation::Compress {
+                    // Lossless formats (TGA, BMP, PNG) and the lossless-only
+                    // WebP writer would grow the file instead of shrinking it,
+                    // so Compress is JPEG-only with the quality slider.
+                    &[OutputFormat::Jpeg]
                 } else {
                     OutputFormat::image_formats()
                 }
@@ -483,7 +600,174 @@ impl KtoolApp {
 
     pub fn toast(&mut self, ctx: &egui::Context, message: impl Into<String>, ok: bool) {
         let now = ctx.input(|i| i.time);
-        self.toast = Some((message.into(), now, ok));
+        let message = message.into();
+        self.notifications.insert(
+            0,
+            Notice {
+                message: message.clone(),
+                time: chrono::Local::now().format("%H:%M").to_string(),
+                ok,
+                read: false,
+            },
+        );
+        if self.notifications.len() > 60 {
+            self.notifications.truncate(60);
+        }
+        self.toast = Some((message, now, ok));
+    }
+
+    pub fn unread_notices(&self) -> usize {
+        self.notifications.iter().filter(|notice| !notice.read).count()
+    }
+
+    pub fn mark_notices_read(&mut self) {
+        for notice in &mut self.notifications {
+            notice.read = true;
+        }
+    }
+
+    pub fn clear_notices(&mut self) {
+        self.notifications.clear();
+        self.toast = None;
+    }
+
+    pub fn default_printer_name(&self) -> Option<&str> {
+        self.printers
+            .iter()
+            .find(|printer| printer.is_default)
+            .map(|printer| printer.name.as_str())
+    }
+
+    /// Name shown on the printer selector in the Print view.
+    pub fn chosen_printer_label(&self, lang: Lang) -> String {
+        match &self.printer_choice {
+            Some(name) => name.clone(),
+            None => match self.default_printer_name() {
+                Some(name) => format!("{} — {}", i18n::t(lang, "print.printer_default"), name),
+                None => i18n::t(lang, "print.printer_default").to_owned(),
+            },
+        }
+    }
+
+    /// Looks up the installed printers in the background so a slow print
+    /// spooler never freezes the window.
+    pub fn refresh_printers(&mut self, ctx: &egui::Context) {
+        if self.printers_loading {
+            return;
+        }
+        if self.shot.is_some() {
+            self.seed_demo_printers();
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let repaint = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(print::list_printers());
+            repaint.request_repaint();
+        });
+        self.printers_rx = Some(rx);
+        self.printers_loading = true;
+        self.printer_error = None;
+    }
+
+    pub fn poll_printers(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.printers_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(result) => {
+                self.printers_rx = None;
+                self.printers_loading = false;
+                match result {
+                    Ok(list) => {
+                        self.printers = list;
+                        self.printer_error = None;
+                        // A printer removed from Windows falls back to the default.
+                        if let Some(choice) = &self.printer_choice {
+                            if !self.printers.iter().any(|printer| &printer.name == choice) {
+                                self.printer_choice = None;
+                                self.save_prefs();
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        self.printers.clear();
+                        self.printer_error = Some(err);
+                    }
+                }
+                ctx.request_repaint();
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                self.printers_rx = None;
+                self.printers_loading = false;
+            }
+        }
+    }
+
+    pub fn set_printer_choice(&mut self, name: Option<String>) {
+        self.printer_choice = name;
+        self.printer_menu_open = false;
+        self.save_prefs();
+    }
+
+    fn seed_demo_printers(&mut self) {
+        self.printers = vec![
+            print::Printer {
+                name: "KONICA MINOLTA USB".to_owned(),
+                is_default: true,
+            },
+            print::Printer {
+                name: "Microsoft Print to PDF".to_owned(),
+                is_default: false,
+            },
+            print::Printer {
+                name: "OneNote (Desktop)".to_owned(),
+                is_default: false,
+            },
+        ];
+        self.printers_loading = false;
+        self.printer_error = None;
+    }
+
+    fn seed_demo_notices(&mut self) {
+        let time = |offset: usize| -> String {
+            let now = chrono::Local::now() - chrono::Duration::minutes(offset as i64);
+            now.format("%H:%M").to_string()
+        };
+        self.notifications = vec![
+            Notice {
+                message: format!(
+                    "{} · {}",
+                    i18n::t(self.lang, "print.done"),
+                    i18n::file_count(self.lang, 5)
+                ),
+                time: time(4),
+                ok: true,
+                read: false,
+            },
+            Notice {
+                message: format!(
+                    "{} · {}: {}",
+                    i18n::t(self.lang, "status.added"),
+                    i18n::file_count(self.lang, 3),
+                    "forest_light.jpg"
+                ),
+                time: time(19),
+                ok: true,
+                read: false,
+            },
+            Notice {
+                message: format!(
+                    "{}: {}",
+                    i18n::t(self.lang, "print.failed"),
+                    "Invoice_2026.pdf — Printer not found"
+                ),
+                time: time(41),
+                ok: false,
+                read: true,
+            },
+        ];
     }
 
     pub fn add_files(&mut self, paths: Vec<PathBuf>, ctx: &egui::Context) {
@@ -587,6 +871,245 @@ impl KtoolApp {
         }
         self.lang = lang;
         self.save_prefs();
+    }
+
+    /// Changes the global text / UI scale (egui zoom factor) and remembers it.
+    pub fn set_font_scale(&mut self, scale: f32, ctx: &egui::Context) {
+        let scale = snap_font_scale(scale);
+        if (self.font_scale - scale).abs() < 0.001 {
+            return;
+        }
+        self.font_scale = scale;
+        ctx.set_zoom_factor(scale);
+        self.save_prefs();
+    }
+
+    /// Adds files to the print queue, in the order they will be printed.
+    /// Files Ktool has no printer path for are called out in one toast.
+    pub fn add_print_files(&mut self, paths: Vec<PathBuf>, ctx: &egui::Context) {
+        if self.printing {
+            return;
+        }
+        let mut added = 0usize;
+        let mut unsupported: Vec<String> = Vec::new();
+        for path in paths {
+            if !path.is_file() {
+                continue;
+            }
+            match PrintItem::new(path.clone()) {
+                Some(item) => {
+                    if !self.print_queue.iter().any(|queued| queued.path == item.path) {
+                        self.print_queue.push(item);
+                        added += 1;
+                    }
+                }
+                None => {
+                    let name = path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .map(|name| name.to_owned())
+                        .unwrap_or_else(|| path.to_string_lossy().to_string());
+                    unsupported.push(name);
+                }
+            }
+        }
+        if added > 0 {
+            let message = format!(
+                "{} · {}",
+                i18n::t(self.lang, "status.added"),
+                i18n::file_count(self.lang, added)
+            );
+            self.toast(ctx, message, true);
+        } else if !unsupported.is_empty() {
+            let message = format!(
+                "{}: {}",
+                i18n::t(self.lang, "print.unsupported"),
+                unsupported.join(", ")
+            );
+            self.toast(ctx, message, false);
+        }
+    }
+
+    pub fn pick_print_files(&mut self, ctx: &egui::Context) {
+        if self.printing {
+            return;
+        }
+        let extensions = print::extensions();
+        let picked = rfd::FileDialog::new()
+            .set_title(i18n::t(self.lang, "print.add_title"))
+            .add_filter("Printable files", &extensions)
+            .add_filter("All files", &["*"])
+            .pick_files();
+        if let Some(paths) = picked {
+            self.add_print_files(paths, ctx);
+        }
+        ctx.request_repaint();
+    }
+
+    pub fn remove_print_file(&mut self, index: usize) {
+        if self.printing {
+            return;
+        }
+        if index < self.print_queue.len() {
+            self.print_queue.remove(index);
+        }
+    }
+
+    /// Moves one queued file one step earlier or later in the print order.
+    pub fn move_print_file(&mut self, index: usize, up: bool) {
+        if self.printing || index >= self.print_queue.len() {
+            return;
+        }
+        let target = if up {
+            index.checked_sub(1)
+        } else {
+            (index + 1 < self.print_queue.len()).then_some(index + 1)
+        };
+        if let Some(target) = target {
+            self.print_queue.swap(index, target);
+        }
+    }
+
+    pub fn clear_print_queue(&mut self, ctx: &egui::Context) {
+        if self.printing || self.print_queue.is_empty() {
+            return;
+        }
+        self.print_queue.clear();
+        self.toast(ctx, i18n::t(self.lang, "print.cleared"), true);
+    }
+
+    /// Prints the queued files one after another on a background thread. Each
+    /// file has to finish (or be handed to its own print handler) before the
+    /// next one is sent, so the pages arrive at the printer in queue order.
+    pub fn start_print(&mut self, ctx: &egui::Context) {
+        if self.printing || self.print_queue.is_empty() {
+            return;
+        }
+        let jobs = self.print_queue.clone();
+        let printer = self.printer_choice.clone();
+        let total = jobs.len();
+        let (tx, rx) = mpsc::channel();
+        let repaint = ctx.clone();
+        std::thread::spawn(move || {
+            let mut ok = 0usize;
+            let mut failed: Vec<(String, String)> = Vec::new();
+            for (index, item) in jobs.into_iter().enumerate() {
+                let _ = tx.send(PrintMsg::Progress {
+                    done: index,
+                    total,
+                    name: item.name.clone(),
+                });
+                repaint.request_repaint();
+                match print::print_file(&item.path, item.kind, printer.as_deref()) {
+                    Ok(()) => ok += 1,
+                    Err(err) => failed.push((item.name, err)),
+                }
+                // A short breather lets the spooler keep the pages in order
+                // when several documents are sent back to back.
+                std::thread::sleep(Duration::from_millis(400));
+            }
+            let _ = tx.send(PrintMsg::Finished {
+                ok,
+                failed,
+                printer,
+            });
+            repaint.request_repaint();
+        });
+        self.print_rx = Some(rx);
+        self.printing = true;
+        self.print_progress = Some((0, total, String::new()));
+        self.printer_menu_open = false;
+        self.toast = None;
+        self.view = View::Print;
+    }
+
+    pub fn poll_print(&mut self, ctx: &egui::Context) {
+        let mut events = Vec::new();
+        if let Some(rx) = &self.print_rx {
+            loop {
+                match rx.try_recv() {
+                    Ok(message) => events.push(message),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => break,
+                }
+            }
+        }
+        for event in events {
+            match event {
+                PrintMsg::Progress { done, total, name } => {
+                    self.print_progress = Some((done, total, name));
+                }
+                PrintMsg::Finished { ok, failed, printer } => {
+                    self.printing = false;
+                    self.print_rx = None;
+                    self.print_progress = None;
+                    let time = chrono::Local::now().format("%H:%M").to_string();
+                    if failed.is_empty() && ok > 0 {
+                        let title = format!(
+                            "{} · {}",
+                            i18n::t(self.lang, "print.done"),
+                            i18n::file_count(self.lang, ok)
+                        );
+                        let detail = match &printer {
+                            Some(name) => {
+                                format!("{}: {name}", i18n::t(self.lang, "print.printer"))
+                            }
+                            None => i18n::t(self.lang, "print.sent_to_printer").to_owned(),
+                        };
+                        self.log.insert(
+                            0,
+                            LogEntry {
+                                title,
+                                detail,
+                                time,
+                                ok: true,
+                            },
+                        );
+                        let message = format!(
+                            "{} {}",
+                            i18n::t(self.lang, "print.sent"),
+                            i18n::file_count(self.lang, ok)
+                        );
+                        self.toast(ctx, message, true);
+                    } else {
+                        let detail = failed
+                            .first()
+                            .map(|(name, err)| format!("{name} — {err}"))
+                            .unwrap_or_else(|| i18n::t(self.lang, "print.unsupported").to_owned());
+                        self.log.insert(
+                            0,
+                            LogEntry {
+                                title: i18n::t(self.lang, "print.failed").to_owned(),
+                                detail: detail.clone(),
+                                time,
+                                ok: false,
+                            },
+                        );
+                        let message = format!("{}: {}", i18n::t(self.lang, "print.failed"), detail);
+                        self.toast(ctx, message, false);
+                    }
+                    if self.log.len() > 40 {
+                        self.log.truncate(40);
+                    }
+                    ctx.request_repaint();
+                }
+            }
+        }
+    }
+
+    /// A representative queue for screenshot runs of the Print view.
+    fn seed_demo_print(&mut self) {
+        let demo = [
+            r"C:\Users\You\Desktop\Kickoff_deck.pptx",
+            r"C:\Users\You\Desktop\Invoice_2026.pdf",
+            r"C:\Users\You\Desktop\poster.png",
+            r"C:\Users\You\Desktop\main.rs",
+            r"C:\Users\You\Desktop\release_notes.txt",
+        ];
+        self.print_queue = demo
+            .into_iter()
+            .filter_map(|name| PrintItem::new(PathBuf::from(name)))
+            .collect();
     }
 
     pub fn clear_files(&mut self, ctx: &egui::Context) {
@@ -823,6 +1346,8 @@ impl KtoolApp {
             format_pdf_image: self.format_pdf_image,
             rotate_deg: self.rotate_deg,
             angle: self.angle,
+            font_scale: self.font_scale,
+            printer: self.printer_choice.clone(),
         };
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -842,24 +1367,22 @@ impl KtoolApp {
             return;
         }
         let p = self.palette;
+        let accent = if ok { p.mint } else { p.rose };
         egui::Area::new(egui::Id::unique("ktool_toast"))
-            .anchor(egui::Align2::CENTER_BOTTOM, egui::Vec2::new(0.0, -20.0))
+            .anchor(egui::Align2::CENTER_BOTTOM, egui::Vec2::new(0.0, -16.0))
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 egui::Frame::new()
                     .fill(p.card)
                     .stroke(egui::Stroke::new(1.0, p.border))
-                    .corner_radius(egui::CornerRadius::same(12))
+                    .corner_radius(egui::CornerRadius::same(6))
                     .inner_margin(egui::Margin::symmetric(14, 10))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             let (rect, _) = ui
-                                .allocate_exact_size(egui::Vec2::new(9.0, 9.0), egui::Sense::hover());
-                            ui.painter().circle_filled(
-                                rect.center(),
-                                4.0,
-                                if ok { p.mint } else { p.rose },
-                            );
+                                .allocate_exact_size(egui::Vec2::new(4.0, 16.0), egui::Sense::hover());
+                            ui.painter().rect_filled(rect, 2, accent);
+                            ui.add_space(4.0);
                             ui.label(
                                 egui::RichText::new(message)
                                     .font(theme::semibold(12.5))
@@ -873,9 +1396,21 @@ impl KtoolApp {
 }
 
 impl eframe::App for KtoolApp {
+    /// Ktool's own settings live in `settings.json`; egui's memory (notably the
+    /// zoom factor) is kept out of the session file so the fixed window size
+    /// stays the same on every launch.
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if (ctx.zoom_factor() - self.font_scale).abs() > 0.001 {
+            ctx.set_zoom_factor(self.font_scale);
+        }
         self.poll_jobs(&ctx);
+        self.poll_print(&ctx);
+        self.poll_printers(&ctx);
         let dropped: Vec<PathBuf> = ctx.input(|input| {
             input
                 .raw
@@ -892,14 +1427,34 @@ impl eframe::App for KtoolApp {
                 .collect()
         });
         if !dropped.is_empty() {
-            self.add_files(dropped, &ctx);
+            if self.view == View::Print {
+                self.add_print_files(dropped, &ctx);
+            } else {
+                self.add_files(dropped, &ctx);
+            }
         }
 
         self.draw_shell(ui);
+        // Opening the Notifications view counts as reading them; the seeded
+        // screenshot run keeps its unread markers so the states stay visible.
+        if self.view == View::Notifications && self.shot.is_none() {
+            self.mark_notices_read();
+        }
         self.resize_dialog(&ctx);
         self.show_toast(&ctx);
         self.drive_screenshot(&ctx);
     }
+}
+
+/// The project icon, decoded from the bundled `.ico` for the top bar brand.
+fn load_logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let bytes: &'static [u8] = include_bytes!("../assets/ktool-icon.ico");
+    let decoded = image::load_from_memory(bytes).ok()?;
+    let resized = decoded
+        .resize_exact(128, 128, image::imageops::FilterType::Lanczos3)
+        .to_rgba8();
+    let color = egui::ColorImage::from_rgba_unmultiplied([128, 128], resized.as_raw());
+    Some(ctx.load_texture("ktool_logo", color, egui::TextureOptions::LINEAR))
 }
 
 fn prefs_path() -> Option<PathBuf> {

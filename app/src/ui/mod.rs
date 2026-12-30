@@ -7,7 +7,7 @@ use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontId, Id, Layout, Painter, Pos2, Rect, Response,
     Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
 };
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 
 use crate::model::FileKind;
 use crate::theme::{self, Palette};
@@ -15,10 +15,15 @@ use crate::theme::{self, Palette};
 pub mod views;
 
 /// Corner radius for every button-like control (chips, tabs, segmented
-/// controls, primary and popup buttons, small icon-backed buttons): a crisp
-/// 2px corner instead of the old pill-like radii. Cards, sheets and the stage
-/// keep their larger radii so surfaces still read as layers.
-pub const BUTTON_RADIUS: CornerRadius = CornerRadius::same(2);
+/// controls, primary and popup buttons, small icon-backed buttons). A moderate
+/// 6px corner keeps the interface flat and serious, in the manner of GNOME apps.
+pub const BUTTON_RADIUS: CornerRadius = CornerRadius::same(6);
+
+/// Corner radius for cards, rows and panels.
+pub const CARD_RADIUS: CornerRadius = CornerRadius::same(6);
+
+/// Corner radius for sheets and dialogs.
+pub const SHEET_RADIUS: CornerRadius = CornerRadius::same(8);
 
 pub fn stack(rtl: bool) -> Layout {
     Layout::top_down(if rtl { Align::Max } else { Align::Min })
@@ -66,6 +71,7 @@ pub fn kind_color(kind: FileKind, p: &Palette) -> Color32 {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
     Studio,
+    Print,
     Tools,
     Activity,
     Settings,
@@ -95,6 +101,7 @@ pub enum Icon {
     Grip,
     Spark,
     NoTag,
+    Bell,
 }
 
 pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
@@ -127,6 +134,28 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                     if (x + y) > 1.0 { color } else { mix(color, Color32::TRANSPARENT, 0.35) },
                 );
             }
+        }
+        Icon::Print => {
+            // Paper feed on top, printer body, and the printed sheet below.
+            painter.add(Shape::line(
+                vec![p(0.3, 0.34), p(0.3, 0.14), p(0.7, 0.14), p(0.7, 0.34)],
+                stroke,
+            ));
+            painter.rect_stroke(
+                Rect::from_min_max(p(0.1, 0.34), p(0.9, 0.7)),
+                CornerRadius::same((s * 0.08) as u8),
+                stroke,
+                StrokeKind::Inside,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(p(0.26, 0.56), p(0.74, 0.88)),
+                CornerRadius::same((s * 0.04) as u8),
+                color,
+            );
+            for y in [0.68, 0.77] {
+                line(p(0.36, y), p(0.64, y));
+            }
+            painter.circle_filled(p(0.76, 0.46), s * 0.045, color);
         }
         Icon::Tools => {
             for (y, knob) in [(0.26, 0.34), (0.5, 0.66), (0.74, 0.44)] {
@@ -410,6 +439,21 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             ));
             painter.circle_filled(p(0.34, 0.5), s * 0.05, color);
             painter.line_segment([p(0.14, 0.88), p(0.86, 0.12)], Stroke::new(w * 1.3, color));
+        }
+        Icon::Bell => {
+            // Dome, flared skirt and clapper of a notification bell.
+            let mut pts = vec![p(0.18, 0.7), p(0.28, 0.6), p(0.3, 0.44)];
+            for i in 1..12 {
+                let a = PI + PI * i as f32 / 12.0;
+                pts.push(p(0.5 + 0.2 * a.cos(), 0.44 + 0.2 * a.sin()));
+            }
+            pts.push(p(0.7, 0.44));
+            pts.push(p(0.72, 0.6));
+            pts.push(p(0.82, 0.7));
+            pts.push(p(0.18, 0.7));
+            painter.add(Shape::line(pts, stroke));
+            painter.circle_filled(p(0.5, 0.12), s * 0.05, color);
+            painter.circle_filled(p(0.5, 0.82), s * 0.07, color);
         }
     }
 }

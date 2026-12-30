@@ -10,6 +10,7 @@ pub mod clean;
 pub mod docs;
 pub mod images;
 pub mod media;
+pub mod print;
 
 pub struct JobOutcome {
     pub outputs: Vec<PathBuf>,
@@ -515,6 +516,45 @@ mod tests {
         assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
         let turned = image::open(&outcome.outputs[0]).unwrap();
         assert!(turned.width() > 64 && turned.height() > 48);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn compress_shrinks_an_image_to_jpeg() {
+        let root = std::env::temp_dir().join(format!("ktool-compress-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        // Noise-like picture so PNG has plenty of detail to keep.
+        let mut seed = 0x1234_5678u32;
+        let mut pixels = Vec::with_capacity(400 * 300 * 3);
+        for _ in 0..400 * 300 {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            pixels.push((seed >> 24) as u8);
+            pixels.push((seed >> 16) as u8);
+            pixels.push((seed >> 8) as u8);
+        }
+        let src = root.join("photo.png");
+        image::RgbImage::from_raw(400, 300, pixels)
+            .unwrap()
+            .save(&src)
+            .unwrap();
+        let before = fs::metadata(&src).unwrap().len();
+
+        let out_dir = root.join("out");
+        // Even if a stale lossless format is carried along, Compress must
+        // write a quality-controlled JPEG that is actually smaller.
+        let mut job = settings(&out_dir, Operation::Compress, OutputFormat::Tga);
+        job.quality = 82;
+        let outcome = run(Tab::Images, &job, &[src]);
+        assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+        let out = outcome.outputs[0].clone();
+        assert_eq!(out.extension().and_then(|ext| ext.to_str()), Some("jpg"));
+        let after = fs::metadata(&out).unwrap().len();
+        assert!(
+            after < before,
+            "compressed JPEG ({after} bytes) should be smaller than source PNG ({before} bytes)"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -32,7 +32,7 @@ pub enum Accent {
 
 impl Default for Accent {
     fn default() -> Self {
-        Self::TealInk
+        Self::Ultramarine
     }
 }
 
@@ -59,16 +59,16 @@ impl Accent {
 
     fn rgb(self, mode: ThemeMode) -> (u8, u8, u8) {
         match (self, mode) {
-            (Self::TealInk, ThemeMode::Dark) => (61, 226, 197),
-            (Self::TealInk, ThemeMode::Light) => (10, 122, 109),
-            (Self::Ultramarine, ThemeMode::Dark) => (124, 137, 255),
-            (Self::Ultramarine, ThemeMode::Light) => (71, 84, 224),
-            (Self::Green, ThemeMode::Dark) => (126, 222, 119),
-            (Self::Green, ThemeMode::Light) => (49, 137, 66),
-            (Self::Magenta, ThemeMode::Dark) => (244, 115, 199),
-            (Self::Magenta, ThemeMode::Light) => (190, 49, 142),
-            (Self::Yellow, ThemeMode::Dark) => (243, 202, 84),
-            (Self::Yellow, ThemeMode::Light) => (166, 119, 4),
+            (Self::TealInk, ThemeMode::Dark) => (52, 194, 172),
+            (Self::TealInk, ThemeMode::Light) => (13, 128, 116),
+            (Self::Ultramarine, ThemeMode::Dark) => (98, 160, 234),
+            (Self::Ultramarine, ThemeMode::Light) => (28, 100, 196),
+            (Self::Green, ThemeMode::Dark) => (94, 200, 112),
+            (Self::Green, ThemeMode::Light) => (34, 140, 78),
+            (Self::Magenta, ThemeMode::Dark) => (226, 110, 176),
+            (Self::Magenta, ThemeMode::Light) => (176, 44, 120),
+            (Self::Yellow, ThemeMode::Dark) => (236, 196, 84),
+            (Self::Yellow, ThemeMode::Light) => (158, 112, 8),
         }
     }
 }
@@ -104,48 +104,55 @@ impl Palette {
     pub fn make(mode: ThemeMode, accent: Accent) -> Self {
         let (r, g, b) = accent.rgb(mode);
         let accent_color = Color32::from_rgb(r, g, b);
+        // Pick the text colour that actually contrasts with the accent fill.
+        let luminance = (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32) / 255.0;
+        let on_accent = if luminance > 0.5 {
+            Color32::from_rgb(18, 20, 22)
+        } else {
+            Color32::WHITE
+        };
         match mode {
             ThemeMode::Dark => Self {
-                bg: Color32::from_rgb(6, 10, 12),
-                sidebar: Color32::from_rgb(9, 14, 16),
-                card: Color32::from_rgb(13, 20, 22),
-                card_alt: Color32::from_rgb(17, 26, 29),
-                card_hover: Color32::from_rgb(22, 33, 36),
-                border: Color32::from_rgb(31, 45, 47),
-                border_soft: Color32::from_rgb(22, 33, 36),
-                text: Color32::from_rgb(236, 246, 243),
-                muted: Color32::from_rgb(137, 156, 153),
-                faint: Color32::from_rgb(88, 106, 104),
+                bg: Color32::from_rgb(27, 27, 27),
+                sidebar: Color32::from_rgb(44, 44, 44),
+                card: Color32::from_rgb(37, 37, 37),
+                card_alt: Color32::from_rgb(48, 48, 48),
+                card_hover: Color32::from_rgb(58, 58, 58),
+                border: Color32::from_rgb(76, 76, 76),
+                border_soft: Color32::from_rgb(56, 56, 56),
+                text: Color32::from_rgb(240, 240, 240),
+                muted: Color32::from_rgb(172, 172, 172),
+                faint: Color32::from_rgb(124, 124, 124),
                 accent: accent_color,
                 accent_hover: mix(accent_color, Color32::WHITE, 0.14),
-                accent_soft: Color32::from_rgba_unmultiplied(r, g, b, 30),
-                accent_deep: mix(accent_color, Color32::BLACK, 0.66),
-                on_accent: Color32::from_rgb(4, 15, 13),
-                mint: Color32::from_rgb(83, 230, 192),
-                amber: Color32::from_rgb(245, 201, 107),
-                rose: Color32::from_rgb(251, 122, 142),
-                sky: Color32::from_rgb(121, 184, 255),
+                accent_soft: Color32::from_rgba_unmultiplied(r, g, b, 36),
+                accent_deep: mix(accent_color, Color32::BLACK, 0.62),
+                on_accent,
+                mint: Color32::from_rgb(94, 200, 112),
+                amber: Color32::from_rgb(226, 184, 84),
+                rose: Color32::from_rgb(230, 104, 118),
+                sky: Color32::from_rgb(110, 170, 240),
             },
             ThemeMode::Light => Self {
-                bg: Color32::from_rgb(242, 246, 244),
-                sidebar: Color32::from_rgb(250, 252, 251),
+                bg: Color32::from_rgb(246, 245, 244),
+                sidebar: Color32::from_rgb(235, 234, 232),
                 card: Color32::from_rgb(255, 255, 255),
-                card_alt: Color32::from_rgb(237, 243, 241),
-                card_hover: Color32::from_rgb(230, 242, 238),
-                border: Color32::from_rgb(219, 230, 227),
-                border_soft: Color32::from_rgb(233, 240, 238),
-                text: Color32::from_rgb(15, 32, 29),
-                muted: Color32::from_rgb(101, 121, 117),
-                faint: Color32::from_rgb(122, 142, 138),
+                card_alt: Color32::from_rgb(241, 240, 238),
+                card_hover: Color32::from_rgb(232, 231, 229),
+                border: Color32::from_rgb(203, 202, 199),
+                border_soft: Color32::from_rgb(224, 223, 220),
+                text: Color32::from_rgb(28, 28, 28),
+                muted: Color32::from_rgb(92, 92, 92),
+                faint: Color32::from_rgb(128, 128, 128),
                 accent: accent_color,
-                accent_hover: mix(accent_color, Color32::BLACK, 0.16),
-                accent_soft: Color32::from_rgba_unmultiplied(r, g, b, 24),
-                accent_deep: mix(accent_color, Color32::BLACK, 0.45),
-                on_accent: Color32::WHITE,
-                mint: Color32::from_rgb(18, 150, 124),
-                amber: Color32::from_rgb(178, 121, 24),
-                rose: Color32::from_rgb(211, 64, 90),
-                sky: Color32::from_rgb(41, 105, 210),
+                accent_hover: mix(accent_color, Color32::BLACK, 0.14),
+                accent_soft: Color32::from_rgba_unmultiplied(r, g, b, 30),
+                accent_deep: mix(accent_color, Color32::BLACK, 0.4),
+                on_accent,
+                mint: Color32::from_rgb(34, 140, 78),
+                amber: Color32::from_rgb(158, 112, 8),
+                rose: Color32::from_rgb(186, 52, 68),
+                sky: Color32::from_rgb(28, 100, 196),
             },
         }
     }
@@ -198,8 +205,8 @@ pub fn apply(ctx: &egui::Context, mode: ThemeMode, accent: Accent) {
     visuals.override_text_color = Some(p.text);
     visuals.hyperlink_color = p.accent;
     visuals.window_stroke = Stroke::new(1.0, p.border);
-    visuals.window_corner_radius = CornerRadius::same(16);
-    visuals.menu_corner_radius = CornerRadius::same(12);
+    visuals.window_corner_radius = CornerRadius::same(8);
+    visuals.menu_corner_radius = CornerRadius::same(6);
     visuals.selection.bg_fill = p.accent_soft;
     visuals.selection.stroke = Stroke::new(1.0, p.accent);
 
@@ -208,33 +215,33 @@ pub fn apply(ctx: &egui::Context, mode: ThemeMode, accent: Accent) {
     w.noninteractive.weak_bg_fill = p.card;
     w.noninteractive.bg_stroke = Stroke::new(1.0, p.border_soft);
     w.noninteractive.fg_stroke = Stroke::new(1.0, p.text);
-    w.noninteractive.corner_radius = CornerRadius::same(12);
+    w.noninteractive.corner_radius = CornerRadius::same(6);
 
     w.inactive.bg_fill = p.card;
     w.inactive.weak_bg_fill = p.card;
     w.inactive.bg_stroke = Stroke::new(1.0, p.border);
     w.inactive.fg_stroke = Stroke::new(1.0, p.text);
     // Standard egui widgets that act as buttons (text buttons, combo boxes,
-    // selectable labels, popup buttons) share the crisp 2px corner with the
-    // hand-painted buttons; non-interactive surfaces keep their softer radius.
-    w.inactive.corner_radius = CornerRadius::same(2);
+    // selectable labels, popup buttons) share the same corner as the
+    // hand-painted buttons.
+    w.inactive.corner_radius = CornerRadius::same(6);
 
     w.hovered.bg_fill = p.card_hover;
     w.hovered.weak_bg_fill = p.card_hover;
     w.hovered.bg_stroke = Stroke::new(1.0, p.accent);
     w.hovered.fg_stroke = Stroke::new(1.0, p.text);
-    w.hovered.corner_radius = CornerRadius::same(2);
+    w.hovered.corner_radius = CornerRadius::same(6);
 
     w.active.bg_fill = p.accent_soft;
     w.active.weak_bg_fill = p.accent_soft;
     w.active.bg_stroke = Stroke::new(1.0, p.accent);
     w.active.fg_stroke = Stroke::new(1.0, p.text);
-    w.active.corner_radius = CornerRadius::same(2);
+    w.active.corner_radius = CornerRadius::same(6);
 
     w.open.bg_fill = p.card_hover;
     w.open.weak_bg_fill = p.card_hover;
     w.open.bg_stroke = Stroke::new(1.0, p.border);
-    w.open.corner_radius = CornerRadius::same(2);
+    w.open.corner_radius = CornerRadius::same(6);
 
     let mut style = (*ctx.style_of(theme)).clone();
     style.visuals = visuals;

@@ -16,8 +16,16 @@ use crate::i18n::{self, t, Lang};
 use crate::model::{
     human_size, Operation, OutputFormat, ResizeMode, ResizeSettings, Tab, TextFormat, View,
 };
+use crate::ops::print::PrintKind;
 use crate::theme::{self, Accent, Palette, ThemeMode};
 use crate::ui::{self, Icon};
+
+#[derive(Clone, Copy)]
+enum PrintRowAction {
+    Remove,
+    Up,
+    Down,
+}
 
 #[derive(Clone, Copy)]
 struct MoveInfo {
@@ -172,299 +180,816 @@ impl KtoolApp {
         let painter = ui.painter();
         painter.rect_filled(full, 0, p.bg);
 
-        // A quiet ambient wash behind the wheel.
-        let g1 = Pos2::new(full.left() + full.width() * 0.24, full.top() + full.height() * 0.22);
-        let g2 = Pos2::new(full.right() - full.width() * 0.16, full.bottom() - full.height() * 0.12);
-        let peak = if self.theme == ThemeMode::Dark { 13 } else { 7 };
-        ui::glow(painter, g1, full.width() * 0.58, p.accent, peak);
-        ui::glow(painter, g2, full.width() * 0.36, p.accent, peak / 2);
-
-        let (top, _) = ui.allocate_exact_size(Vec2::new(full.width(), 64.0), Sense::hover());
+        let top_h = 46.0;
+        let (top, _) = ui.allocate_exact_size(Vec2::new(full.width(), top_h), Sense::hover());
         self.topbar(ui, top);
         ui.painter().line_segment(
             [
                 Pos2::new(full.left(), top.bottom()),
                 Pos2::new(full.right(), top.bottom()),
             ],
-            Stroke::new(1.0, p.border_soft),
+            Stroke::new(1.0, p.border),
         );
 
+        let pad_x = if full.width() < 420.0 { 10.0 } else { 14.0 };
         let body = Rect::from_min_max(
-            Pos2::new(full.left() + 22.0, top.bottom() + 14.0),
-            Pos2::new(full.right() - 22.0, full.bottom() - 16.0),
+            Pos2::new(full.left() + pad_x, top.bottom() + 8.0),
+            Pos2::new(full.right() - pad_x, full.bottom() - 10.0),
         );
-        if body.height() < 120.0 {
+        if body.width() < 120.0 || body.height() < 120.0 {
             return;
         }
 
         match self.view {
-            View::Studio => self.wheel_view(ui, body),
+            View::Studio => self.studio(ui, body),
+            View::Print => self.print_center(ui, body),
             View::Tools => self.tools(ui, body),
             View::Activity => self.activity(ui, body),
+            View::Notifications => self.notifications(ui, body),
             View::Settings => self.settings(ui, body),
         }
     }
 
+    /// Header bar in the manner of GNOME/KDE tools: the brand mark sits on the
+    /// start edge, a flat view switcher is centred and the notifications bell
+    /// sits on the end edge. Theme, language and text size live in Settings.
     fn topbar(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let p = self.palette;
         let rtl = self.rtl();
         let lang = self.lang;
+        let painter = ui.painter().clone();
+        painter.rect_filled(rect, 0, p.sidebar);
 
         // Brand mark.
         let mark_center = Pos2::new(
-            if rtl { rect.right() - 42.0 } else { rect.left() + 42.0 },
+            if rtl { rect.right() - 26.0 } else { rect.left() + 26.0 },
             rect.center().y,
         );
-        ui::paint_logo(
-            ui.painter(),
-            Rect::from_center_size(mark_center, Vec2::splat(38.0)),
-            p.accent,
-            p.mint,
-        );
-        let name_x = if rtl { mark_center.x - 26.0 } else { mark_center.x + 26.0 };
-        let align = if rtl { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER };
-        ui.painter().text(
-            Pos2::new(name_x, rect.center().y - 7.0),
-            align,
+        if let Some(texture) = &self.logo {
+            painter.image(
+                texture.id(),
+                Rect::from_center_size(mark_center, Vec2::splat(24.0)),
+                Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        } else {
+            ui::paint_logo(
+                &painter,
+                Rect::from_center_size(mark_center, Vec2::splat(24.0)),
+                p.accent,
+                p.mint,
+            );
+        }
+        let name_x = if rtl { mark_center.x - 17.0 } else { mark_center.x + 17.0 };
+        painter.text(
+            Pos2::new(name_x, rect.center().y),
+            if rtl { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER },
             "Ktool",
-            theme::bold(18.0),
+            theme::bold(14.5),
             p.text,
         );
-        ui.painter().text(
-            Pos2::new(name_x, rect.center().y + 9.0),
-            align,
-            t(lang, "brand.tagline"),
-            theme::semibold(7.5),
-            p.faint,
-        );
 
-        // Centre navigation capsule.
+        // Flat view switcher: the active tab carries a short accent underline.
         let nav_items = [
-            (View::Studio, "nav.wheel"),
-            (View::Tools, "nav.tools"),
-            (View::Activity, "nav.activity"),
-            (View::Settings, "nav.settings"),
+            (View::Studio, "nav.wheel", Icon::Studio),
+            (View::Print, "nav.print", Icon::Print),
+            (View::Tools, "nav.tools", Icon::Tools),
+            (View::Activity, "nav.activity", Icon::Activity),
+            (View::Settings, "nav.settings", Icon::Settings),
         ];
-        let nav_w = 344.0;
-        let nav = Rect::from_center_size(
-            Pos2::new(rect.center().x, rect.center().y),
-            Vec2::new(nav_w, 38.0),
-        );
-        ui.painter().rect_filled(nav, ui::BUTTON_RADIUS, p.card_alt);
-        ui.painter().rect_stroke(
-            nav,
-            ui::BUTTON_RADIUS,
-            Stroke::new(1.0, p.border_soft),
-            StrokeKind::Inside,
-        );
-        let seg_w = nav.width() / nav_items.len() as f32;
-        for (index, (view, key)) in nav_items.iter().enumerate() {
+        let btn_w = 38.0;
+        let nav_w = btn_w * nav_items.len() as f32;
+        let nav_left = rect.center().x - nav_w / 2.0;
+        for (index, (view, key, icon)) in nav_items.iter().enumerate() {
             let x = if rtl {
-                nav.right() - seg_w * (index + 1) as f32
+                nav_left + nav_w - btn_w * (index + 1) as f32
             } else {
-                nav.left() + seg_w * index as f32
+                nav_left + btn_w * index as f32
             };
-            let seg = Rect::from_min_size(
-                Pos2::new(x + 3.0, nav.top() + 3.0),
-                Vec2::new(seg_w - 6.0, nav.height() - 6.0),
-            );
-            let resp = ui.interact(seg, ui.id().with(("topnav", index)), Sense::click());
+            let hit = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(btn_w, rect.height()));
+            let resp = ui
+                .interact(hit, ui.scope_id().with(("topnav", index)), Sense::click())
+                .on_hover_text(t(lang, key));
             let active = self.view == *view;
-            if active {
-                ui.painter().rect_filled(seg, ui::BUTTON_RADIUS, p.card);
-                ui.painter().rect_stroke(
-                    seg,
+            if resp.hovered() && !active {
+                painter.rect_filled(
+                    Rect::from_center_size(hit.center(), Vec2::new(btn_w - 8.0, 30.0)),
                     ui::BUTTON_RADIUS,
-                    Stroke::new(1.0, p.border),
-                    StrokeKind::Inside,
-                );
-            } else if resp.hovered() {
-                ui.painter().rect_filled(
-                    seg,
-                    ui::BUTTON_RADIUS,
-                    Palette::tint(p.card, 150),
+                    p.card_alt,
                 );
             }
-            let color = if active {
-                p.text
-            } else if resp.hovered() {
-                p.text
-            } else {
-                p.muted
-            };
-            ui.painter().text(
-                seg.center(),
-                Align2::CENTER_CENTER,
-                t(lang, key),
+            ui::paint_icon(
+                &painter,
+                Rect::from_center_size(hit.center() + Vec2::new(0.0, -1.0), Vec2::splat(17.0)),
+                *icon,
                 if active {
-                    theme::semibold(12.0)
+                    p.accent
+                } else if resp.hovered() {
+                    p.text
                 } else {
-                    FontId::proportional(12.0)
+                    p.muted
                 },
-                color,
             );
+            if active {
+                painter.rect_filled(
+                    Rect::from_min_size(
+                        Pos2::new(hit.center().x - 11.0, rect.bottom() - 3.0),
+                        Vec2::new(22.0, 2.5),
+                    ),
+                    1,
+                    p.accent,
+                );
+            }
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
             if resp.clicked() {
                 self.view = *view;
+                self.printer_menu_open = false;
             }
         }
 
-        // Right side: privacy pill, language, theme.
-        let edge = |offset: f32| if rtl { rect.left() + offset } else { rect.right() - offset };
-
-        let theme_center = Pos2::new(edge(31.0), rect.center().y);
-        let theme_rect = Rect::from_center_size(theme_center, Vec2::splat(36.0));
-        let theme_resp = ui.interact(theme_rect, ui.id().with("theme_toggle"), Sense::click());
-        if theme_resp.hovered() {
-            ui.painter()
-                .circle_filled(theme_center, 18.0, p.card_hover);
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        // Notifications bell with a clear unread counter.
+        let bell_center = Pos2::new(
+            if rtl { rect.left() + 24.0 } else { rect.right() - 24.0 },
+            rect.center().y,
+        );
+        let bell_rect = Rect::from_center_size(bell_center, Vec2::new(34.0, 32.0));
+        let bell_active = self.view == View::Notifications;
+        let unread = self.unread_notices();
+        let hint = if unread > 0 {
+            format!(
+                "{} · {} {}",
+                t(lang, "nav.notifications"),
+                unread,
+                t(lang, "notif.unread")
+            )
+        } else {
+            t(lang, "nav.notifications").to_owned()
+        };
+        let bell_resp = ui
+            .interact(bell_rect, ui.scope_id().with("notif_bell"), Sense::click())
+            .on_hover_text(hint);
+        if bell_active || bell_resp.hovered() {
+            painter.rect_filled(bell_rect, ui::BUTTON_RADIUS, p.card_alt);
         }
         ui::paint_icon(
-            ui.painter(),
-            Rect::from_center_size(theme_center, Vec2::splat(15.0)),
-            if self.theme == ThemeMode::Dark {
-                Icon::Moon
+            &painter,
+            Rect::from_center_size(bell_center + Vec2::new(0.0, -1.0), Vec2::splat(18.0)),
+            Icon::Bell,
+            if bell_active || bell_resp.hovered() {
+                p.text
             } else {
-                Icon::Sun
+                p.muted
             },
-            if theme_resp.hovered() { p.text } else { p.muted },
         );
-        if theme_resp.clicked() {
-            self.set_theme(self.theme.flipped(), ui.ctx());
-        }
-
-        let lang_w = 92.0;
-        let lang_x = if rtl {
-            rect.left() + 58.0
-        } else {
-            rect.right() - 58.0 - lang_w
-        };
-        let lang_rect = Rect::from_center_size(
-            Pos2::new(lang_x + lang_w / 2.0, rect.center().y),
-            Vec2::new(lang_w, 30.0),
-        );
-        ui.painter().rect_filled(lang_rect, ui::BUTTON_RADIUS, p.card_alt);
-        let lang_seg = lang_rect.width() / 3.0;
-        for (index, code) in Lang::all().iter().enumerate() {
-            let seg_x = if rtl {
-                lang_rect.right() - lang_seg * (index + 1) as f32
+        if unread > 0 {
+            let badge_c = bell_center + Vec2::new(if rtl { -11.0 } else { 11.0 }, -10.0);
+            let label = if unread > 9 {
+                "9+".to_owned()
             } else {
-                lang_rect.left() + lang_seg * index as f32
+                unread.to_string()
             };
-            let seg = Rect::from_min_size(
-                Pos2::new(seg_x + 2.0, lang_rect.top() + 2.0),
-                Vec2::new(lang_seg - 4.0, lang_rect.height() - 4.0),
+            let radius = if label.len() > 1 { 8.0 } else { 7.0 };
+            painter.rect_filled(
+                Rect::from_center_size(badge_c, Vec2::new(radius * 2.0, radius * 2.0)),
+                ui::BUTTON_RADIUS,
+                p.accent,
             );
-            let resp = ui.interact(seg, ui.id().with(("toplang", index)), Sense::click());
-            let selected = self.lang == *code;
-            if selected {
-                ui.painter().rect_filled(seg, ui::BUTTON_RADIUS, p.card);
-            } else if resp.hovered() {
-                ui.painter().rect_filled(seg, ui::BUTTON_RADIUS, p.card_hover);
-            }
-            ui.painter().text(
-                seg.center(),
+            painter.text(
+                badge_c,
                 Align2::CENTER_CENTER,
-                code.code(),
-                theme::semibold(10.0),
-                if selected { p.accent } else { p.muted },
+                label,
+                theme::semibold(8.2),
+                p.on_accent,
             );
-            if resp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            if resp.clicked() {
-                self.set_language(*code);
-            }
         }
-
-        let local_w = 104.0;
-        let local_x = if rtl {
-            rect.left() + 158.0
-        } else {
-            rect.right() - 158.0 - local_w
-        };
-        let local = Rect::from_center_size(
-            Pos2::new(local_x + local_w / 2.0, rect.center().y),
-            Vec2::new(local_w, 26.0),
-        );
-        ui.painter().rect_filled(local, ui::BUTTON_RADIUS, p.card_alt);
-        let dot_x = if rtl { local.right() - 13.0 } else { local.left() + 13.0 };
-        ui::status_dot(ui.painter(), Pos2::new(dot_x, local.center().y), p.mint);
-        ui.painter().text(
-            Pos2::new(
-                if rtl { dot_x - 11.0 } else { dot_x + 11.0 },
-                local.center().y,
-            ),
-            if rtl { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER },
-            {
-                let font = FontId::proportional(9.2);
-                let text = t(lang, "misc.local");
-                ui::elide(ui.painter(), text, font, 76.0)
-            },
-            FontId::proportional(9.2),
-            p.muted,
-        );
+        if bell_resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if bell_resp.clicked() {
+            self.printer_menu_open = false;
+            self.view = if bell_active {
+                View::Studio
+            } else {
+                View::Notifications
+            };
+        }
     }
 
-    fn wheel_view(&mut self, ui: &mut egui::Ui, body: Rect) {
+    /// Studio: one compact, scrollable column (files, action, options) with the
+    /// output folder and the primary action pinned to the bottom. Only the top
+    /// part scrolls, so resizing the window short never hides the main button.
+    fn studio(&mut self, ui: &mut egui::Ui, body: Rect) {
         let p = self.palette;
         let rtl = self.rtl();
-        let gap = 16.0;
-        let sheet_w = (body.width() * 0.295).clamp(336.0, 380.0);
-        let stage_w = body.width() - sheet_w - gap;
-        let stage_rect = if rtl {
-            Rect::from_min_size(
-                Pos2::new(body.right() - stage_w, body.top()),
-                Vec2::new(stage_w, body.height()),
-            )
-        } else {
-            Rect::from_min_size(body.min, Vec2::new(stage_w, body.height()))
-        };
-        let sheet_rect = if rtl {
-            Rect::from_min_size(body.min, Vec2::new(sheet_w, body.height()))
-        } else {
-            Rect::from_min_size(
-                Pos2::new(stage_rect.right() + gap, body.top()),
-                Vec2::new(sheet_w, body.height()),
-            )
-        };
-
-        self.stage(ui, stage_rect);
-
-        let painter = ui.painter();
-        painter.rect_filled(sheet_rect, CornerRadius::same(24), p.sidebar);
-        painter.rect_stroke(
-            sheet_rect,
-            CornerRadius::same(24),
-            Stroke::new(1.0, p.border_soft),
-            StrokeKind::Inside,
+        let lang = self.lang;
+        let footer_h = if self.running { 103.0 } else { 79.0 };
+        let content_rect = Rect::from_min_max(
+            body.min,
+            Pos2::new(body.right(), (body.bottom() - footer_h).max(body.top() + 40.0)),
+        );
+        let footer_rect = Rect::from_min_max(
+            Pos2::new(body.left(), content_rect.bottom() + 6.0),
+            body.max,
         );
 
-        let inner = sheet_rect.shrink2(Vec2::new(16.0, 16.0));
+        let outer_w = content_rect.width();
+        let column = egui::Layout::top_down(if rtl { Align::Max } else { Align::Min });
         ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(inner)
-                .layout(egui::Layout::top_down(if rtl { Align::Max } else { Align::Min })),
+            egui::UiBuilder::new().max_rect(content_rect).layout(column),
             |ui| {
-                ui.set_width(inner.width());
-                if inner.height() < 640.0 {
-                    egui::ScrollArea::vertical()
-                        .id_salt("tray_panel")
-                        .auto_shrink([false, false])
-                        .max_height(inner.height())
-                        .show(ui, |ui| {
-                            ui.set_width((inner.width() - 8.0).max(120.0));
-                            self.tray(ui, (inner.width() - 8.0).max(120.0));
-                        });
+                ui.set_width(outer_w);
+                egui::ScrollArea::vertical()
+                    .id_salt("studio_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let w = (outer_w - 2.0).max(160.0);
+                        ui.set_width(w);
+
+                        // Category tabs.
+                        let tabs = [
+                            (Tab::Images, "tab.images"),
+                            (Tab::Video, "tab.video"),
+                            (Tab::Audio, "tab.audio"),
+                            (Tab::Documents, "tab.documents"),
+                        ];
+                        let labels = [
+                            t(lang, tabs[0].1),
+                            t(lang, tabs[1].1),
+                            t(lang, tabs[2].1),
+                            t(lang, tabs[3].1),
+                        ];
+                        if let Some(index) =
+                            ui::segmented(ui, &p, rtl, "studio_tab", &labels, self.tab.index())
+                        {
+                            self.tab = tabs[index].0;
+                        }
+                        ui.add_space(8.0);
+
+                        self.studio_files(ui, w);
+                        ui.add_space(8.0);
+                        self.studio_actions(ui, w);
+                        ui.add_space(8.0);
+                        let op = self.current_op();
+                        if op == Operation::StripMetadata || self.has_options() {
+                            self.studio_options(ui, w);
+                            ui.add_space(6.0);
+                        }
+                    });
+            },
+        );
+
+        ui.scope_builder(
+            egui::UiBuilder::new().max_rect(footer_rect).layout(column),
+            |ui| {
+                ui.set_width(body.width());
+                if self.running {
+                    self.studio_progress(ui, body.width());
+                }
+                self.output_row(ui, body.width());
+                ui.add_space(5.0);
+                let count = self.target_count();
+                let op = self.current_op();
+                let label = if self.running {
+                    t(lang, "status.working").to_owned()
                 } else {
-                    self.tray(ui, inner.width());
+                    i18n::cta(lang, self.tab, op, count)
+                };
+                if ui::primary_button(ui, &p, rtl, &label, count > 0 && !self.running) {
+                    self.start_job(ui.ctx());
                 }
             },
         );
     }
+
+    fn studio_progress(&mut self, ui: &mut egui::Ui, width: f32) {
+        let p = self.palette;
+        let rtl = self.rtl();
+        let lang = self.lang;
+        let (done, total, name) = self
+            .progress
+            .clone()
+            .unwrap_or_else(|| (0, 0, String::new()));
+        let (track, _) = ui.allocate_exact_size(Vec2::new(width, 4.0), Sense::hover());
+        let fraction = if total == 0 {
+            0.0
+        } else {
+            (done as f32 / total as f32).clamp(0.0, 1.0)
+        };
+        ui.painter()
+            .rect_filled(track, CornerRadius::same(2), p.card_alt);
+        ui.painter().rect_filled(
+            Rect::from_min_size(track.min, Vec2::new(track.width() * fraction, 4.0)),
+            CornerRadius::same(2),
+            p.accent,
+        );
+        ui.add_space(3.0);
+        let label = format!(
+            "{} {done}/{total}{}",
+            t(lang, "status.working"),
+            if name.is_empty() {
+                String::new()
+            } else {
+                format!(" · {name}")
+            }
+        );
+        let font = FontId::proportional(9.5);
+        let label = ui::elide(ui.painter(), &label, font.clone(), width);
+        let (row, _) = ui.allocate_exact_size(Vec2::new(width, 14.0), Sense::hover());
+        ui.painter().text(
+            Pos2::new(
+                if rtl { row.right() } else { row.left() },
+                row.center().y,
+            ),
+            if rtl { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER },
+            label,
+            font,
+            p.muted,
+        );
+        ui.add_space(3.0);
+    }
+
+    fn studio_files(&mut self, ui: &mut egui::Ui, width: f32) {
+        let p = self.palette;
+        let rtl = self.rtl();
+        let lang = self.lang;
+
+        let (head, _) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::hover());
+        let title_font = theme::bold(15.0);
+        let title_text = t(lang, "tray.title").to_owned();
+        let title = ui.painter().layout_no_wrap(title_text, title_font, p.text);
+        let title_w = title.size().x;
+        let title_x = if rtl {
+            head.right() - title_w
+        } else {
+            head.left()
+        };
+        ui.painter().galley(
+            Pos2::new(title_x, head.center().y - title.size().y / 2.0),
+            title,
+            p.text,
+        );
+
+        let count_text = i18n::file_count(lang, self.files.len());
+        let count_galley = ui
+            .painter()
+            .layout_no_wrap(count_text, theme::semibold(9.5), p.muted);
+        let pill_w = count_galley.size().x + 16.0;
+        let pill = if rtl {
+            Rect::from_min_size(
+                Pos2::new(head.right() - title_w - 6.0 - pill_w, head.center().y - 10.0),
+                Vec2::new(pill_w, 20.0),
+            )
+        } else {
+            Rect::from_min_size(
+                Pos2::new(head.left() + title_w + 6.0, head.center().y - 10.0),
+                Vec2::new(pill_w, 20.0),
+            )
+        };
+        ui.painter()
+            .rect_filled(pill, ui::BUTTON_RADIUS, p.card_alt);
+        ui.painter()
+            .galley(pill.center() - count_galley.size() / 2.0, count_galley, p.muted);
+
+        // Header actions: Add files on the inside, Clear at the edge.
+        let edge_x = if rtl { head.left() } else { head.right() };
+        let add_rect = Rect::from_min_size(
+            Pos2::new(
+                if rtl {
+                    edge_x + 48.0
+                } else {
+                    edge_x - 48.0 - 64.0
+                },
+                head.center().y - 11.0,
+            ),
+            Vec2::new(64.0, 22.0),
+        );
+        let add_resp = ui.interact(add_rect, ui.scope_id().with("studio_add"), Sense::click());
+        if add_resp.hovered() {
+            ui.painter()
+                .rect_filled(add_rect, ui::BUTTON_RADIUS, p.card_alt);
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        ui.painter().text(
+            add_rect.center(),
+            Align2::CENTER_CENTER,
+            format!("+ {}", t(lang, "tray.add")),
+            theme::semibold(10.0),
+            p.accent,
+        );
+
+        let mut clear_clicked = false;
+        if !self.files.is_empty() {
+            let clear_rect = Rect::from_min_size(
+                Pos2::new(
+                    if rtl { edge_x } else { edge_x - 42.0 },
+                    head.center().y - 11.0,
+                ),
+                Vec2::new(42.0, 22.0),
+            );
+            let clear_resp = ui.interact(clear_rect, ui.scope_id().with("studio_clear"), Sense::click());
+            if clear_resp.hovered() {
+                ui.painter()
+                    .rect_filled(clear_rect, ui::BUTTON_RADIUS, p.card_alt);
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            ui.painter().text(
+                clear_rect.center(),
+                Align2::CENTER_CENTER,
+                t(lang, "queue.clear"),
+                FontId::proportional(9.5),
+                if clear_resp.hovered() { p.text } else { p.faint },
+            );
+            clear_clicked = clear_resp.clicked();
+        }
+        if add_resp.clicked() {
+            self.pick_files(ui.ctx());
+        }
+        if clear_clicked {
+            self.clear_files(ui.ctx());
+        }
+        ui.add_space(4.0);
+
+        if self.files.is_empty() {
+            self.empty_drop_zone(ui, width);
+            return;
+        }
+
+        let merge = self.current_op().needs_two();
+        let targets = self.target_indices();
+        let total = self.files.len();
+        let mut remove = None;
+        for index in 0..total {
+            let position = targets.iter().position(|target| *target == index);
+            let (remove_clicked, up, down) =
+                self.file_row(ui, width, index, merge, position, targets.len());
+            if remove_clicked {
+                remove = Some(index);
+            }
+            if up
+                && let Some(pos) = position
+                && pos > 0
+            {
+                self.files.swap(index, targets[pos - 1]);
+                break;
+            }
+            if down
+                && let Some(pos) = position
+                && pos + 1 < targets.len()
+            {
+                self.files.swap(index, targets[pos + 1]);
+                break;
+            }
+            if index + 1 < total {
+                ui.add_space(4.0);
+            }
+        }
+        if let Some(index) = remove {
+            self.files.remove(index);
+        }
+    }
+
+    fn empty_drop_zone(&mut self, ui: &mut egui::Ui, width: f32) {
+        let p = self.palette;
+        let rtl = self.rtl();
+        let lang = self.lang;
+        let hovering = ui.input(|input| !input.raw.hovered_files.is_empty());
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 84.0), Sense::click());
+        if resp.hovered() || hovering {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let active = hovering || resp.hovered();
+        ui.painter().rect_filled(
+            rect,
+            ui::CARD_RADIUS,
+            if hovering {
+                Palette::tint(p.accent, 20)
+            } else if resp.hovered() {
+                p.card_hover
+            } else {
+                p.card
+            },
+        );
+        ui.painter().rect_stroke(
+            rect,
+            ui::CARD_RADIUS,
+            Stroke::new(
+                if active { 1.4 } else { 1.0 },
+                if active { p.accent } else { p.border },
+            ),
+            StrokeKind::Inside,
+        );
+
+        let icon_center = Pos2::new(
+            if rtl { rect.right() - 34.0 } else { rect.left() + 34.0 },
+            rect.center().y,
+        );
+        ui.painter()
+            .circle_filled(icon_center, 18.0, Palette::tint(p.accent, 26));
+        ui::paint_icon(
+            ui.painter(),
+            Rect::from_center_size(icon_center, Vec2::splat(15.0)),
+            Icon::Download,
+            p.accent,
+        );
+        let text_x = if rtl {
+            icon_center.x - 30.0
+        } else {
+            icon_center.x + 30.0
+        };
+        let align = if rtl { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER };
+        ui.painter().text(
+            Pos2::new(text_x, rect.center().y - 9.0),
+            align,
+            t(lang, "drop.title"),
+            theme::semibold(12.5),
+            p.text,
+        );
+        ui.painter().text(
+            Pos2::new(text_x, rect.center().y + 9.0),
+            align,
+            ui::elide(
+                ui.painter(),
+                t(lang, "drop.sub"),
+                FontId::proportional(9.5),
+                (rect.width() - 104.0).max(40.0),
+            ),
+            FontId::proportional(9.5),
+            p.muted,
+        );
+        if resp.clicked() {
+            self.pick_files(ui.ctx());
+        }
+    }
+
+    fn studio_actions(&mut self, ui: &mut egui::Ui, width: f32) {
+        let p = self.palette;
+        let rtl = self.rtl();
+        let lang = self.lang;
+        let inner_w = (width - 24.0).max(120.0);
+        egui::Frame::new()
+            .fill(p.card)
+            .stroke(Stroke::new(1.0, p.border_soft))
+            .corner_radius(ui::CARD_RADIUS)
+            .inner_margin(egui::Margin::same(12))
+            .show(ui, |ui| {
+                ui.set_width(inner_w);
+                let moves = moves_for(self.tab);
+                let active = self.current_op();
+                let gap = 6.0;
+                let cols = if inner_w >= 560.0 {
+                    3
+                } else if inner_w >= 260.0 {
+                    2
+                } else {
+                    1
+                };
+                let cell_w = (inner_w - gap * (cols as f32 - 1.0)) / cols as f32;
+                let cell_h = 34.0;
+                let rows = moves.len().div_ceil(cols);
+                let mut chosen = None;
+                for row in 0..rows {
+                    let (row_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(inner_w, cell_h), Sense::hover());
+                    for slot in 0..cols {
+                        let idx = row * cols + if rtl { cols - 1 - slot } else { slot };
+                        let Some(item) = moves.get(idx) else {
+                            continue;
+                        };
+                        let cell = Rect::from_min_size(
+                            Pos2::new(row_rect.left() + slot as f32 * (cell_w + gap), row_rect.top()),
+                            Vec2::new(cell_w, cell_h),
+                        );
+                        let resp = ui.interact(
+                            cell,
+                            ui.scope_id().with(("studio_op", idx)),
+                            Sense::click(),
+                        );
+                        let selected = item.op == active;
+                        let fill = if selected {
+                            Palette::tint(p.accent, 24)
+                        } else if resp.hovered() {
+                            p.card_alt
+                        } else {
+                            p.card_alt
+                        };
+                        ui.painter().rect_filled(cell, ui::BUTTON_RADIUS, fill);
+                        ui.painter().rect_stroke(
+                            cell,
+                            ui::BUTTON_RADIUS,
+                            Stroke::new(
+                                1.0,
+                                if selected {
+                                    Palette::tint(p.accent, 140)
+                                } else if resp.hovered() {
+                                    p.border
+                                } else {
+                                    p.border_soft
+                                },
+                            ),
+                            StrokeKind::Inside,
+                        );
+                        let icon_center = Pos2::new(
+                            if rtl {
+                                cell.right() - 18.0
+                            } else {
+                                cell.left() + 18.0
+                            },
+                            cell.center().y,
+                        );
+                        ui::paint_icon(
+                            ui.painter(),
+                            Rect::from_center_size(icon_center, Vec2::splat(14.0)),
+                            item.icon,
+                            if selected { p.accent } else { p.muted },
+                        );
+                        let font = if selected {
+                            theme::semibold(11.5)
+                        } else {
+                            FontId::proportional(11.5)
+                        };
+                        let color = if selected { p.accent } else { p.text };
+                        let label = ui::elide(
+                            ui.painter(),
+                            t(lang, item.title),
+                            font.clone(),
+                            (cell.width() - 48.0).max(20.0),
+                        );
+                        ui.painter().text(
+                            Pos2::new(
+                                if rtl {
+                                    icon_center.x - 13.0
+                                } else {
+                                    icon_center.x + 13.0
+                                },
+                                cell.center().y,
+                            ),
+                            if rtl { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER },
+                            label,
+                            font,
+                            color,
+                        );
+                        if resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if resp.clicked() {
+                            chosen = Some(item.op);
+                        }
+                    }
+                    if row + 1 < rows {
+                        ui.add_space(gap);
+                    }
+                }
+                if let Some(op) = chosen {
+                    self.choose_op(op);
+                }
+                let active = chosen.unwrap_or(active);
+                ui.add_space(5.0);
+                let desc = move_for(self.tab, active)
+                    .map(|item| t(lang, item.sub))
+                    .unwrap_or(t(lang, "action.drop_hint"));
+                ui::wrapped_text(
+                    ui,
+                    rtl,
+                    desc,
+                    FontId::proportional(9.4),
+                    p.muted,
+                    inner_w,
+                    1.12,
+                );
+            });
+    }
+
+    /// True when the current tab and action have at least one option section.
+    fn has_options(&self) -> bool {
+        match self.tab {
+            Tab::Images => self.image_op != Operation::ToPdf,
+            Tab::Video | Tab::Audio => true,
+            Tab::Documents => matches!(
+                self.doc_op,
+                Operation::ExtractText | Operation::PdfToImages | Operation::RotatePdf
+            ),
+        }
+    }
+
+    fn studio_options(&mut self, ui: &mut egui::Ui, width: f32) {
+        let p = self.palette;
+        let rtl = self.rtl();
+        let lang = self.lang;
+        let op = self.current_op();
+        if op == Operation::StripMetadata {
+            self.strip_info_section(ui, width);
+            return;
+        }
+        if !self.has_options() {
+            return;
+        }
+        let inner_w = (width - 24.0).max(120.0);
+        egui::Frame::new()
+            .fill(p.card)
+            .stroke(Stroke::new(1.0, p.border_soft))
+            .corner_radius(ui::CARD_RADIUS)
+            .inner_margin(egui::Margin::same(12))
+            .show(ui, |ui| {
+                ui.set_width(inner_w);
+                match self.tab {
+                    Tab::Images => {
+                        self.format_section(ui, inner_w);
+                        if self.image_op == Operation::Resize {
+                            self.resize_section(ui, inner_w);
+                        }
+                        if self.current_format().is_lossy() {
+                            self.quality_section(ui, inner_w);
+                        }
+                        if self.image_op == Operation::Compress {
+                            ui::wrapped_text(
+                                ui,
+                                rtl,
+                                t(lang, "action.compress_note"),
+                                FontId::proportional(9.4),
+                                p.muted,
+                                inner_w,
+                                1.12,
+                            );
+                            ui.add_space(2.0);
+                        }
+                        self.strip_section(ui, inner_w);
+                    }
+                    Tab::Video => {
+                        self.format_section(ui, inner_w);
+                        if self.video_op == Operation::Resize {
+                            self.resize_section(ui, inner_w);
+                        }
+                        if self.current_format().is_lossy()
+                            && self.video_op != Operation::MergeMedia
+                        {
+                            self.quality_section(ui, inner_w);
+                        }
+                        self.strip_section(ui, inner_w);
+                    }
+                    Tab::Audio => {
+                        self.format_section(ui, inner_w);
+                        if self.current_format().is_lossy() {
+                            self.quality_section(ui, inner_w);
+                        }
+                        self.engine_section(ui, inner_w);
+                        self.strip_section(ui, inner_w);
+                    }
+                    Tab::Documents => match self.doc_op {
+                        Operation::ExtractText => self.text_format_section(ui, inner_w),
+                        Operation::PdfToImages => {
+                            self.format_section(ui, inner_w);
+                            if self.current_format().is_lossy() {
+                                self.quality_section(ui, inner_w);
+                            }
+                        }
+                        Operation::RotatePdf => self.rotate_section(ui, inner_w),
+                        _ => {}
+                    },
+                }
+                if self.current_op() == Operation::Resize
+                    && matches!(self.tab, Tab::Images | Tab::Video)
+                {
+                    ui.add_space(4.0);
+                    let (row, resp) =
+                        ui.allocate_exact_size(Vec2::new(inner_w, 28.0), Sense::click());
+                    if resp.hovered() {
+                        ui.painter().rect_filled(row, ui::BUTTON_RADIUS, p.card_alt);
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    let color = if resp.hovered() { p.text } else { p.accent };
+                    let galley = ui.painter().layout_no_wrap(
+                        t(lang, "resize.open").to_owned(),
+                        theme::semibold(10.5),
+                        color,
+                    );
+                    let total = 13.0 + 6.0 + galley.size().x;
+                    let start = row.center().x - total / 2.0;
+                    ui::paint_icon(
+                        ui.painter(),
+                        Rect::from_center_size(
+                            Pos2::new(start + 6.5, row.center().y),
+                            Vec2::splat(11.0),
+                        ),
+                        Icon::Resize,
+                        color,
+                    );
+                    ui.painter().galley(
+                        Pos2::new(
+                            start + 19.0,
+                            row.center().y - galley.size().y / 2.0,
+                        ),
+                        galley,
+                        color,
+                    );
+                    if resp.clicked() {
+                        self.resize_popup = true;
+                    }
+                }
+            });
+    }
+
 
     fn stage(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let p = self.palette;
@@ -473,10 +998,10 @@ impl KtoolApp {
         let painter = ui.painter().with_clip_rect(rect);
         let dark = self.theme == ThemeMode::Dark;
 
-        painter.rect_filled(rect, CornerRadius::same(24), p.card);
+        painter.rect_filled(rect, ui::SHEET_RADIUS, p.card);
         painter.rect_stroke(
             rect,
-            CornerRadius::same(24),
+            ui::SHEET_RADIUS,
             Stroke::new(1.0, p.border_soft),
             StrokeKind::Inside,
         );
@@ -556,7 +1081,7 @@ impl KtoolApp {
                 Pos2::new(seg_x + 3.0, tabs_rect.top() + 3.0),
                 Vec2::new(seg_w - 6.0, tabs_rect.height() - 6.0),
             );
-            let resp = ui.interact(seg, ui.id().with(("stage_tab", index)), Sense::click());
+            let resp = ui.interact(seg, ui.scope_id().with(("stage_tab", index)), Sense::click());
             let active = self.tab == *tab;
             if active {
                 painter.rect_filled(seg, ui::BUTTON_RADIUS, p.card);
@@ -692,7 +1217,7 @@ impl KtoolApp {
         // The orb.
         let orb_resp = ui.interact(
             Rect::from_center_size(center, Vec2::splat(orb_r * 2.15)),
-            ui.id().with("orb"),
+            ui.scope_id().with("orb"),
             Sense::click(),
         );
         let hot = orb_resp.hovered() || hovered_files;
@@ -774,7 +1299,7 @@ impl KtoolApp {
             );
             let resp = ui.interact(
                 hit,
-                ui.id().with(("wheel_move", index)),
+                ui.scope_id().with(("wheel_move", index)),
                 Sense::click(),
             );
             if resp.hovered() {
@@ -839,10 +1364,10 @@ impl KtoolApp {
             Pos2::new(rect.left() + 16.0, rect.bottom() - 68.0),
             Pos2::new(rect.right() - 16.0, rect.bottom() - 16.0),
         );
-        painter.rect_filled(hint, CornerRadius::same(14), p.card_alt);
+        painter.rect_filled(hint, ui::CARD_RADIUS, p.card_alt);
         painter.rect_stroke(
             hint,
-            CornerRadius::same(14),
+            ui::CARD_RADIUS,
             Stroke::new(1.0, p.border_soft),
             StrokeKind::Inside,
         );
@@ -1058,7 +1583,7 @@ impl KtoolApp {
             ),
             Vec2::new(96.0, 24.0),
         );
-        let add_resp = ui.interact(add_rect, ui.id().with("tray_add"), Sense::click());
+        let add_resp = ui.interact(add_rect, ui.scope_id().with("tray_add"), Sense::click());
         if add_resp.hovered() {
             ui.painter()
                 .rect_filled(add_rect, ui::BUTTON_RADIUS, p.card_hover);
@@ -1096,7 +1621,7 @@ impl KtoolApp {
                 ),
                 Vec2::new(44.0, 24.0),
             );
-            let clear_resp = ui.interact(clear_rect, ui.id().with("tray_clear"), Sense::click());
+            let clear_resp = ui.interact(clear_rect, ui.scope_id().with("tray_clear"), Sense::click());
             if clear_resp.hovered() {
                 ui.painter()
                     .rect_filled(clear_rect, ui::BUTTON_RADIUS, p.card_hover);
@@ -1128,10 +1653,10 @@ impl KtoolApp {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(16), p.card_alt);
+            .rect_filled(rect, ui::CARD_RADIUS, p.card_alt);
         ui.painter().rect_stroke(
             rect,
-            CornerRadius::same(16),
+            ui::CARD_RADIUS,
             Stroke::new(
                 1.0,
                 if resp.hovered() {
@@ -1202,12 +1727,12 @@ impl KtoolApp {
         let hovered = resp.hovered();
         ui.painter().rect_filled(
             rect,
-            CornerRadius::same(12),
+            ui::CARD_RADIUS,
             if hovered { p.card_hover } else if used { p.card } else { Palette::tint(p.card, 140) },
         );
         ui.painter().rect_stroke(
             rect,
-            CornerRadius::same(12),
+            ui::CARD_RADIUS,
             Stroke::new(1.0, if hovered { p.border } else { p.border_soft }),
             StrokeKind::Inside,
         );
@@ -1249,7 +1774,7 @@ impl KtoolApp {
         let remove_rect = Rect::from_center_size(remove_center, Vec2::splat(24.0));
         let remove_resp = ui.interact(
             remove_rect,
-            ui.id().with(("tray_remove", index)),
+            ui.scope_id().with(("tray_remove", index)),
             Sense::click(),
         );
         if remove_resp.hovered() {
@@ -1284,12 +1809,12 @@ impl KtoolApp {
             );
             let up_resp = ui.interact(
                 up_rect,
-                ui.id().with(("tray_up", index)),
+                ui.scope_id().with(("tray_up", index)),
                 if can_up { Sense::click() } else { Sense::hover() },
             );
             let down_resp = ui.interact(
                 down_rect,
-                ui.id().with(("tray_down", index)),
+                ui.scope_id().with(("tray_down", index)),
                 if can_down { Sense::click() } else { Sense::hover() },
             );
             if up_resp.hovered() && can_up {
@@ -1486,10 +2011,10 @@ impl KtoolApp {
         let lang = self.lang;
         let (card, _) = ui.allocate_exact_size(Vec2::new(width, 152.0), Sense::hover());
         let painter = ui.painter();
-        painter.rect_filled(card, CornerRadius::same(14), p.card_alt);
+        painter.rect_filled(card, ui::CARD_RADIUS, p.card_alt);
         painter.rect_stroke(
             card,
-            CornerRadius::same(14),
+            ui::CARD_RADIUS,
             Stroke::new(1.0, p.border_soft),
             StrokeKind::Inside,
         );
@@ -1631,7 +2156,7 @@ impl KtoolApp {
             if format.is_lossy() { p.text } else { p.faint },
         );
         let mut quality = self.quality as u32;
-        if ui::slider_u32(ui, &p, &mut quality, 40, 100, 1, format.is_lossy()) {
+        if ui::slider_u32(ui, &p, &mut quality, 10, 100, 1, format.is_lossy()) {
             self.quality = quality as u8;
         }
         ui.add_space(1.0);
@@ -1682,7 +2207,6 @@ impl KtoolApp {
     }
 
     fn size_fields(&mut self, ui: &mut egui::Ui, width: f32) {
-        let p = self.palette;
         let rtl = self.rtl();
         let lang = self.lang;
         let (row, _) = ui.allocate_exact_size(Vec2::new(width, 46.0), Sense::hover());
@@ -1875,7 +2399,7 @@ impl KtoolApp {
             switch_rect,
             rtl,
             self.strip_metadata,
-            ui.id().with(("strip", self.tab.index())),
+            ui.scope_id().with(("strip", self.tab.index())),
         );
         if resp.clicked() {
             self.strip_metadata = !self.strip_metadata;
@@ -1982,6 +2506,10 @@ impl KtoolApp {
             Tab::Audio => self.audio_op = op,
             Tab::Documents => self.doc_op = op,
         }
+        if self.tab == Tab::Images && op == Operation::Compress {
+            self.ensure_compress_defaults();
+            self.save_prefs();
+        }
         if op == Operation::Resize && matches!(self.tab, Tab::Images | Tab::Video) {
             self.resize_popup = true;
             self.angle = 0.0;
@@ -2022,10 +2550,10 @@ impl KtoolApp {
 
         let (canvas, _) = ui.allocate_exact_size(Vec2::new(width, 176.0), Sense::hover());
         let painter = ui.painter();
-        painter.rect_filled(canvas, CornerRadius::same(14), p.card_alt);
+        painter.rect_filled(canvas, ui::CARD_RADIUS, p.card_alt);
         painter.rect_stroke(
             canvas,
-            CornerRadius::same(14),
+            ui::CARD_RADIUS,
             Stroke::new(1.0, p.border_soft),
             StrokeKind::Inside,
         );
@@ -2208,7 +2736,7 @@ impl KtoolApp {
         painter.circle_filled(dial_center, 3.2, p.text);
 
         let dial_rect = Rect::from_center_size(dial_center, Vec2::splat(dial_r * 2.0));
-        let resp = ui.interact(dial_rect, ui.id().with("rotate_dial"), Sense::click_and_drag());
+        let resp = ui.interact(dial_rect, ui.scope_id().with("rotate_dial"), Sense::click_and_drag());
         if resp.hovered() || resp.dragged() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
         }
@@ -2275,18 +2803,17 @@ impl KtoolApp {
     /// pill and output name are exactly what lands on disk. Four corner handles
     /// change the size and a round knob changes the angle; everything the mouse
     /// changes is written into the same settings the numeric fields use.
-    fn visual_editor(&mut self, ui: &mut egui::Ui, preview: &Preview, width: f32) {
+    fn visual_editor(&mut self, ui: &mut egui::Ui, preview: &Preview, width: f32, stage_h: f32) {
         let p = self.palette;
         let rtl = self.rtl();
         let lang = self.lang;
         let dark = self.theme == ThemeMode::Dark;
-        let stage_h = 288.0;
         let (stage, _) = ui.allocate_exact_size(Vec2::new(width, stage_h), Sense::hover());
         let painter = ui.painter().clone();
-        painter.rect_filled(stage, CornerRadius::same(14), p.card_alt);
+        painter.rect_filled(stage, ui::CARD_RADIUS, p.card_alt);
         painter.rect_stroke(
             stage,
-            CornerRadius::same(14),
+            ui::CARD_RADIUS,
             Stroke::new(1.0, p.border_soft),
             StrokeKind::Inside,
         );
@@ -2337,9 +2864,9 @@ impl KtoolApp {
         let mut angle = self.angle;
         let rad = angle.to_radians();
         let (sin, cos) = rad.sin_cos();
-        let center = stage.center() + Vec2::new(0.0, 10.0);
+        let center = stage.center() + Vec2::new(0.0, 8.0);
         let avail_w = width - 84.0;
-        let avail_h = stage_h - 112.0;
+        let avail_h = (stage_h - 100.0).max(40.0);
         // The texture already holds the turned picture on its expanded canvas,
         // so the stage only has to fit that final canvas in the available box.
         let scale = (avail_w / final_w as f32)
@@ -2743,14 +3270,18 @@ impl KtoolApp {
         let p = self.palette;
         let rtl = self.rtl();
         let lang = self.lang;
-        let width = 620.0;
+        let screen = ctx.content_rect();
+        let margin = 14.0;
+        // The dialog fits the window: at the default 460-wide size it uses
+        // almost the full width, and it widens a little when there is room.
+        let outer_w = (screen.width() - 20.0).clamp(300.0, 560.0);
+        let inner_w = outer_w - margin * 2.0;
         self.ensure_preview(ctx);
         let Some(preview) = self.preview.clone() else {
             self.resize_popup = false;
             return;
         };
 
-        let screen = ctx.content_rect();
         egui::Area::new(egui::Id::unique("ktool_resize_scrim"))
             .order(egui::Order::Middle)
             .fixed_pos(screen.min)
@@ -2767,11 +3298,11 @@ impl KtoolApp {
         let frame = egui::Frame::new()
             .fill(p.card)
             .stroke(Stroke::new(1.0, p.border))
-            .corner_radius(CornerRadius::same(20))
-            .inner_margin(egui::Margin::same(20))
+            .corner_radius(ui::SHEET_RADIUS)
+            .inner_margin(egui::Margin::same(margin as i8))
             .shadow(egui::epaint::Shadow {
-                offset: [0, 14],
-                blur: 44,
+                offset: [0, 10],
+                blur: 34,
                 spread: 0,
                 color: Color32::from_black_alpha(110),
             });
@@ -2784,43 +3315,48 @@ impl KtoolApp {
             .order(egui::Order::Foreground)
             .frame(frame)
             .show(ctx, |ui| {
-                ui.set_width(width);
-                let (head, _) = ui.allocate_exact_size(Vec2::new(width, 44.0), Sense::hover());
+                ui.set_width(inner_w);
+                // Compact header.
+                let (head, _) = ui.allocate_exact_size(Vec2::new(inner_w, 38.0), Sense::hover());
                 let icon_center = Pos2::new(
-                    if rtl { head.right() - 16.0 } else { head.left() + 16.0 },
+                    if rtl { head.right() - 15.0 } else { head.left() + 15.0 },
                     head.center().y,
                 );
                 ui.painter()
-                    .circle_filled(icon_center, 16.0, Palette::tint(p.accent, 26));
+                    .circle_filled(icon_center, 14.0, Palette::tint(p.accent, 26));
                 ui::paint_icon(
                     ui.painter(),
-                    Rect::from_center_size(icon_center, Vec2::splat(15.0)),
+                    Rect::from_center_size(icon_center, Vec2::splat(14.0)),
                     Icon::Resize,
                     p.accent,
                 );
-                let text_x = if rtl { icon_center.x - 26.0 } else { icon_center.x + 26.0 };
+                let text_x = if rtl {
+                    icon_center.x - 23.0
+                } else {
+                    icon_center.x + 23.0
+                };
                 let align = if rtl { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER };
                 ui.painter().text(
-                    Pos2::new(text_x, head.center().y - 9.0),
+                    Pos2::new(text_x, head.center().y - 8.0),
                     align,
                     t(lang, "resize.popup_title"),
-                    theme::bold(16.0),
+                    theme::bold(14.5),
                     p.text,
                 );
                 ui.painter().text(
-                    Pos2::new(text_x, head.center().y + 10.0),
+                    Pos2::new(text_x, head.center().y + 9.0),
                     align,
                     ui::elide(
                         ui.painter(),
                         t(lang, "resize.popup_sub"),
-                        FontId::proportional(9.2),
-                        width - 60.0,
+                        FontId::proportional(9.0),
+                        (inner_w - 70.0).max(60.0),
                     ),
-                    FontId::proportional(9.2),
+                    FontId::proportional(9.0),
                     p.muted,
                 );
                 let close_center = Pos2::new(
-                    if rtl { head.left() + 14.0 } else { head.right() - 14.0 },
+                    if rtl { head.left() + 12.0 } else { head.right() - 12.0 },
                     head.center().y,
                 );
                 let close_rect = Rect::from_center_size(close_center, Vec2::splat(26.0));
@@ -2843,33 +3379,36 @@ impl KtoolApp {
                     close = true;
                 }
 
-                ui.add_space(8.0);
+                ui.add_space(6.0);
                 ui::hairline(ui, &p);
-                ui.add_space(10.0);
-                self.visual_editor(ui, &preview, width);
-                ui.add_space(4.0);
-                self.resize_section(ui, width);
+                ui.add_space(8.0);
+
+                // The dialog is sized to fit the window completely, so the
+                // Apply / Close row stays visible without any inner scrolling.
+                let stage_h = (screen.height() - 450.0).clamp(150.0, 270.0);
+                self.visual_editor(ui, &preview, inner_w, stage_h);
+                ui.add_space(2.0);
+                self.resize_section(ui, inner_w);
                 if self.tab == Tab::Images {
                     ui.add_space(2.0);
-                    self.quality_section(ui, width);
+                    self.quality_section(ui, inner_w);
                 }
-                ui.add_space(12.0);
+                ui.add_space(10.0);
 
-                let (row, _) =
-                    ui.allocate_exact_size(Vec2::new(width, 38.0), Sense::hover());
-                let btn_w = (width - 10.0) / 2.0;
+                let (row, _) = ui.allocate_exact_size(Vec2::new(inner_w, 38.0), Sense::hover());
+                let btn_w = (inner_w - 8.0) / 2.0;
                 let (apply_rect, cancel_rect) = if rtl {
                     (
                         Rect::from_min_size(row.min, Vec2::new(btn_w, 38.0)),
                         Rect::from_min_size(
-                            Pos2::new(row.left() + btn_w + 10.0, row.top()),
+                            Pos2::new(row.left() + btn_w + 8.0, row.top()),
                             Vec2::new(btn_w, 38.0),
                         ),
                     )
                 } else {
                     (
                         Rect::from_min_size(
-                            Pos2::new(row.left() + btn_w + 10.0, row.top()),
+                            Pos2::new(row.left() + btn_w + 8.0, row.top()),
                             Vec2::new(btn_w, 38.0),
                         ),
                         Rect::from_min_size(row.min, Vec2::new(btn_w, 38.0)),
@@ -2889,6 +3428,931 @@ impl KtoolApp {
         }
     }
 
+    /// Print: one ordered queue for PowerPoint, PDFs, images, text and code.
+    /// The footer shows a note (or live progress) and the print action.
+    fn print_center(&mut self, ui: &mut egui::Ui, body: Rect) {
+        let p = self.palette;
+        let rtl = self.rtl();
+        let lang = self.lang;
+        view_header(
+            ui,
+            body,
+            &p,
+            rtl,
+            t(lang, "print.title"),
+            t(lang, "print.sub"),
+        );
+
+        let content = Rect::from_min_max(Pos2::new(body.left(), body.top() + 84.0), body.max);
+        if content.height() < 70.0 || content.width() < 100.0 {
+            return;
+        }
+        let footer_h = 126.0;
+        let list_rect = Rect::from_min_max(
+            content.min,
+            Pos2::new(
+                content.right(),
+                (content.bottom() - footer_h).max(content.top() + 44.0),
+            ),
+        );
+        let footer_rect = Rect::from_min_max(
+            Pos2::new(content.left(), list_rect.bottom() + 4.0),
+            content.max,
+        );
+        let column = egui::Layout::top_down(if rtl { Align::Max } else { Align::Min });
+
+        ui.scope_builder(
+            egui::UiBuilder::new().max_rect(list_rect).layout(column),
+            |ui| {
+                ui.set_width(list_rect.width());
+                let width = (list_rect.width() - 2.0).max(160.0);
+                ui.set_width(width);
+
+                // Queue header: title, count pill, Add files and Clear.
+                let (head, _) = ui.allocate_exact_size(Vec2::new(width, 26.0), Sense::hover());
+                let title = ui.painter().layout_no_wrap(
+                    t(lang, "print.queue").to_owned(),
+                    theme::bold(15.0),
+                    p.text,
+                );
+                let title_w = title.size().x;
+                let title_x = if rtl { head.right() - title_w } else { head.left() };
+                ui.painter().galley(
+                    Pos2::new(title_x, head.center().y - title.size().y / 2.0),
+                    title,
+                    p.text,
+                );
+
+                let count_galley = ui.painter().layout_no_wrap(
+                    i18n::file_count(lang, self.print_queue.len()),
+                    theme::semibold(9.5),
+                    p.muted,
+                );
+                let pill_w = count_galley.size().x + 16.0;
+                let pill = if rtl {
+                    Rect::from_min_size(
+                        Pos2::new(
+                            head.right() - title_w - 6.0 - pill_w,
+                            head.center().y - 10.0,
+                        ),
+                        Vec2::new(pill_w, 20.0),
+                    )
+                } else {
+                    Rect::from_min_size(
+                        Pos2::new(head.left() + title_w + 6.0, head.center().y - 10.0),
+                        Vec2::new(pill_w, 20.0),
+                    )
+                };
+                ui.painter()
+                    .rect_filled(pill, ui::BUTTON_RADIUS, p.card_alt);
+                ui.painter().galley(
+                    pill.center() - count_galley.size() / 2.0,
+                    count_galley,
+                    p.muted,
+                );
+
+                let edge_x = if rtl { head.left() } else { head.right() };
+                let add_rect = Rect::from_min_size(
+                    Pos2::new(
+                        if rtl { edge_x + 44.0 } else { edge_x - 44.0 - 68.0 },
+                        head.center().y - 12.0,
+                    ),
+                    Vec2::new(68.0, 24.0),
+                );
+                let add_resp = ui.interact(add_rect, ui.scope_id().with("print_add"), Sense::click());
+                if add_resp.hovered() && !self.printing {
+                    ui.painter()
+                        .rect_filled(add_rect, ui::BUTTON_RADIUS, p.card_alt);
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                ui.painter().text(
+                    add_rect.center(),
+                    Align2::CENTER_CENTER,
+                    format!("+ {}", t(lang, "tray.add")),
+                    theme::semibold(10.0),
+                    if self.printing { p.faint } else { p.accent },
+                );
+
+                let mut clear_clicked = false;
+                if !self.print_queue.is_empty() {
+                    let clear_rect = Rect::from_min_size(
+                        Pos2::new(
+                            if rtl { edge_x } else { edge_x - 40.0 },
+                            head.center().y - 12.0,
+                        ),
+                        Vec2::new(40.0, 24.0),
+                    );
+                    let clear_resp =
+                        ui.interact(clear_rect, ui.scope_id().with("print_clear"), Sense::click());
+                    if clear_resp.hovered() && !self.printing {
+                        ui.painter()
+                            .rect_filled(clear_rect, ui::BUTTON_RADIUS, p.card_alt);
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    ui.painter().text(
+                        clear_rect.center(),
+                        Align2::CENTER_CENTER,
+                        t(lang, "queue.clear"),
+                        FontId::proportional(9.5),
+                        if clear_resp.hovered() && !self.printing {
+                            p.text
+                        } else {
+                            p.faint
+                        },
+                    );
+                    clear_clicked = clear_resp.clicked() && !self.printing;
+                }
+                if add_resp.clicked() && !self.printing {
+                    self.pick_print_files(ui.ctx());
+                }
+                if clear_clicked {
+                    self.clear_print_queue(ui.ctx());
+                }
+                ui.add_space(4.0);
+
+                egui::ScrollArea::vertical()
+                    .id_salt("print_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.set_width(width);
+                        if self.print_queue.is_empty() {
+                            self.print_empty(ui, width);
+                            return;
+                        }
+                        let (hint, _) =
+                            ui.allocate_exact_size(Vec2::new(width, 18.0), Sense::hover());
+                        ui.painter().text(
+                            ui::text_pos(hint, rtl, 2.0, hint.center().y),
+                            if rtl {
+                                Align2::RIGHT_CENTER
+                            } else {
+                                Align2::LEFT_CENTER
+                            },
+                            ui::elide(
+                                ui.painter(),
+                                t(lang, "print.order_hint"),
+                                FontId::proportional(9.4),
+                                width - 4.0,
+                            ),
+                            FontId::proportional(9.4),
+                            p.faint,
+                        );
+                        ui.add_space(4.0);
+
+                        let mut action: Option<(usize, PrintRowAction)> = None;
+                        let total = self.print_queue.len();
+                        let active = if self.printing {
+                            self.print_progress.as_ref().map(|(done, _, _)| *done)
+                        } else {
+                            None
+                        };
+                        for index in 0..total {
+                            if let Some(act) =
+                                self.print_row(ui, width, index, total, active == Some(index))
+                            {
+                                action = Some((index, act));
+                            }
+                            if index + 1 < total {
+                                ui.add_space(5.0);
+                            }
+                        }
+                        if let Some((index, act)) = action {
+                            match act {
+                                PrintRowAction::Remove => self.remove_print_file(index),
+                                PrintRowAction::Up => self.move_print_file(index, true),
+                                PrintRowAction::Down => self.move_print_file(index, false),
+                            }
+                        }
+                    });
+            },
+        );
+
+        let mut selector_rect: Option<Rect> = None;
+        ui.scope_builder(
+            egui::UiBuilder::new().max_rect(footer_rect).layout(column),
+            |ui| {
+                ui.set_width(footer_rect.width());
+                let width = footer_rect.width();
+
+                // Printer selector: a flat field opening a list of the
+                // installed printers plus "System default".
+                let (sel, _) = ui.allocate_exact_size(Vec2::new(width, 34.0), Sense::hover());
+                selector_rect = Some(sel);
+                let enabled = !self.printing;
+                ui.painter()
+                    .rect_filled(sel, ui::BUTTON_RADIUS, if enabled { p.card_alt } else { p.card });
+                ui.painter().rect_stroke(
+                    sel,
+                    ui::BUTTON_RADIUS,
+                    Stroke::new(
+                        1.0,
+                        if self.printer_menu_open && enabled {
+                            p.accent
+                        } else {
+                            p.border
+                        },
+                    ),
+                    StrokeKind::Inside,
+                );
+                let icon_c = Pos2::new(
+                    if rtl { sel.right() - 19.0 } else { sel.left() + 19.0 },
+                    sel.center().y,
+                );
+                ui::paint_icon(
+                    ui.painter(),
+                    Rect::from_center_size(icon_c, Vec2::splat(14.0)),
+                    Icon::Print,
+                    if enabled { p.muted } else { p.faint },
+                );
+                let label_x = if rtl {
+                    icon_c.x - 14.0
+                } else {
+                    icon_c.x + 14.0
+                };
+                let avail = (width - 64.0).max(60.0);
+                let label = self.chosen_printer_label(lang);
+                let elided = ui::elide(ui.painter(), &label, theme::semibold(10.4), avail);
+                ui.painter().text(
+                    Pos2::new(label_x, sel.center().y),
+                    if rtl {
+                        Align2::RIGHT_CENTER
+                    } else {
+                        Align2::LEFT_CENTER
+                    },
+                    elided,
+                    theme::semibold(10.4),
+                    if enabled { p.text } else { p.muted },
+                );
+                let chev = Pos2::new(
+                    if rtl { sel.left() + 17.0 } else { sel.right() - 17.0 },
+                    sel.center().y,
+                );
+                ui::paint_icon(
+                    ui.painter(),
+                    Rect::from_center_size(chev, Vec2::splat(11.0)),
+                    if self.printer_menu_open && enabled {
+                        Icon::ChevronUp
+                    } else {
+                        Icon::ChevronDown
+                    },
+                    if enabled { p.muted } else { p.faint },
+                );
+                let sel_resp = ui
+                    .interact(sel, ui.scope_id().with("printer_select"), Sense::click())
+                    .on_hover_text(t(lang, "print.printer"));
+                if sel_resp.hovered() && enabled {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if sel_resp.clicked() && enabled {
+                    self.printer_menu_open = !self.printer_menu_open;
+                    if self.printer_menu_open && self.printers.is_empty() && !self.printers_loading {
+                        self.refresh_printers(ui.ctx());
+                    }
+                }
+                ui.add_space(6.0);
+
+                let (row, _) = ui.allocate_exact_size(Vec2::new(width, 18.0), Sense::hover());
+                if self.printing {
+                    let (done, total, name) = self
+                        .print_progress
+                        .clone()
+                        .unwrap_or((0, self.print_queue.len(), String::new()));
+                    let step = (done + 1).min(total.max(1));
+                    let label = if name.is_empty() {
+                        format!("{} {step}/{total}", t(lang, "print.working"))
+                    } else {
+                        format!("{} {step}/{total} · {name}", t(lang, "print.working"))
+                    };
+                    ui.painter().text(
+                        ui::text_pos(row, rtl, 2.0, row.center().y),
+                        if rtl {
+                            Align2::RIGHT_CENTER
+                        } else {
+                            Align2::LEFT_CENTER
+                        },
+                        ui::elide(ui.painter(), &label, FontId::proportional(9.6), width - 4.0),
+                        FontId::proportional(9.6),
+                        p.muted,
+                    );
+                    let (track, _) =
+                        ui.allocate_exact_size(Vec2::new(width, 3.0), Sense::hover());
+                    ui.painter()
+                        .rect_filled(track, CornerRadius::same(2), p.card_alt);
+                    let fraction = if total == 0 {
+                        0.0
+                    } else {
+                        (done + 1) as f32 / total as f32
+                    }
+                    .clamp(0.0, 1.0);
+                    let fill = Rect::from_min_size(
+                        Pos2::new(
+                            if rtl {
+                                track.right() - track.width() * fraction
+                            } else {
+                                track.left()
+                            },
+                            track.top(),
+                        ),
+                        Vec2::new(track.width() * fraction, track.height()),
+                    );
+                    ui.painter()
+                        .rect_filled(fill, CornerRadius::same(2), p.accent);
+                } else {
+                    let dot = Pos2::new(
+                        if rtl {
+                            row.right() - 8.0
+                        } else {
+                            row.left() + 8.0
+                        },
+                        row.center().y,
+                    );
+                    ui::status_dot(ui.painter(), dot, p.mint);
+                    let text_x = if rtl { dot.x - 12.0 } else { dot.x + 12.0 };
+                    let avail = (width - 30.0).max(60.0);
+                    ui.painter().text(
+                        Pos2::new(text_x, row.center().y),
+                        if rtl {
+                            Align2::RIGHT_CENTER
+                        } else {
+                            Align2::LEFT_CENTER
+                        },
+                        ui::elide(
+                            ui.painter(),
+                            t(lang, "print.note"),
+                            FontId::proportional(9.4),
+                            avail,
+                        ),
+                        FontId::proportional(9.4),
+                        p.faint,
+                    );
+                }
+                ui.add_space(5.0);
+                let count = self.print_queue.len();
+                let label = if self.printing {
+                    format!("{}…", t(lang, "print.working"))
+                } else {
+                    i18n::print_cta(lang, count)
+                };
+                if ui::primary_button(ui, &p, rtl, &label, count > 0 && !self.printing) {
+                    self.start_print(ui.ctx());
+                }
+            },
+        );
+
+        // Printer list, floating above the selector so it never runs off the
+        // bottom of the fixed-size window.
+        if let Some(sel) = selector_rect {
+            if self.printer_menu_open && !self.printing {
+                let p = self.palette;
+                let rtl = self.rtl();
+                let lang = self.lang;
+                let inner_w = sel.width() - 12.0;
+                let mut picked: Option<Option<String>> = None;
+                let mut refresh = false;
+                let default_name = self.default_printer_name().map(str::to_owned);
+                let printers = self.printers.clone();
+                let loading = self.printers_loading;
+                let error = self.printer_error.clone();
+                let choice = self.printer_choice.clone();
+
+                let area = egui::Area::new(egui::Id::unique("printer_popup"))
+                    .order(egui::Order::Foreground)
+                    .pivot(Align2::LEFT_BOTTOM)
+                    .fixed_pos(Pos2::new(sel.left(), sel.top() - 5.0))
+                    .show(ui.ctx(), |ui| {
+                        egui::Frame::new()
+                            .fill(p.card)
+                            .stroke(Stroke::new(1.0, p.border))
+                            .corner_radius(ui::SHEET_RADIUS)
+                            .inner_margin(egui::Margin::same(6))
+                            .shadow(egui::epaint::Shadow {
+                                offset: [0, 3],
+                                blur: 12,
+                                spread: 0,
+                                color: Color32::from_black_alpha(55),
+                            })
+                            .show(ui, |ui| {
+                                ui.set_width(inner_w);
+                                ui.spacing_mut().item_spacing = Vec2::new(0.0, 2.0);
+
+                                let option_row = |ui: &mut egui::Ui,
+                                                  title: &str,
+                                                  sub: Option<&str>,
+                                                  selected: bool|
+                                 -> bool {
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        Vec2::new(inner_w, if sub.is_some() { 36.0 } else { 30.0 }),
+                                        Sense::click(),
+                                    );
+                                    if resp.hovered() {
+                                        ui.painter().rect_filled(
+                                            rect,
+                                            ui::BUTTON_RADIUS,
+                                            p.card_alt,
+                                        );
+                                        ui.ctx()
+                                            .set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    let lead = if rtl { rect.right() } else { rect.left() };
+                                    let trail = if rtl { rect.left() } else { rect.right() };
+                                    let dir = if rtl { -1.0 } else { 1.0 };
+                                    let font = if selected {
+                                        theme::semibold(10.8)
+                                    } else {
+                                        FontId::proportional(10.8)
+                                    };
+                                    let avail = (rect.width() - 42.0).max(60.0);
+                                    let title_y = if sub.is_some() {
+                                        rect.top() + 12.0
+                                    } else {
+                                        rect.center().y
+                                    };
+                                    let title_text =
+                                        ui::elide(ui.painter(), title, font.clone(), avail);
+                                    ui.painter().text(
+                                        Pos2::new(lead + dir * 10.0, title_y),
+                                        if rtl {
+                                            Align2::RIGHT_CENTER
+                                        } else {
+                                            Align2::LEFT_CENTER
+                                        },
+                                        title_text,
+                                        font,
+                                        p.text,
+                                    );
+                                    if let Some(sub) = sub {
+                                        let sub_text = ui::elide(
+                                            ui.painter(),
+                                            sub,
+                                            FontId::proportional(8.8),
+                                            avail,
+                                        );
+                                        ui.painter().text(
+                                            Pos2::new(lead + dir * 10.0, rect.top() + 25.5),
+                                            if rtl {
+                                                Align2::RIGHT_CENTER
+                                            } else {
+                                                Align2::LEFT_CENTER
+                                            },
+                                            sub_text,
+                                            FontId::proportional(8.8),
+                                            p.faint,
+                                        );
+                                    }
+                                    if selected {
+                                        ui::paint_icon(
+                                            ui.painter(),
+                                            Rect::from_center_size(
+                                                Pos2::new(
+                                                    trail - dir * 16.0,
+                                                    rect.center().y,
+                                                ),
+                                                Vec2::splat(13.0),
+                                            ),
+                                            Icon::Check,
+                                            p.accent,
+                                        );
+                                    }
+                                    resp.clicked()
+                                };
+
+                                // System default follows whichever printer
+                                // Windows has marked as default.
+                                if option_row(
+                                    ui,
+                                    t(lang, "print.printer_default"),
+                                    default_name.as_deref(),
+                                    choice.is_none(),
+                                ) {
+                                    picked = Some(None);
+                                }
+
+                                ui.add_space(2.0);
+                                let (line, _) = ui.allocate_exact_size(
+                                    Vec2::new(inner_w, 1.0),
+                                    Sense::hover(),
+                                );
+                                ui.painter().rect_filled(line, 0, p.border_soft);
+                                ui.add_space(2.0);
+
+                                if loading && printers.is_empty() {
+                                    let (row, _) = ui.allocate_exact_size(
+                                        Vec2::new(inner_w, 30.0),
+                                        Sense::hover(),
+                                    );
+                                    ui.painter().text(
+                                        Pos2::new(
+                                            if rtl { row.right() - 10.0 } else { row.left() + 10.0 },
+                                            row.center().y,
+                                        ),
+                                        if rtl {
+                                            Align2::RIGHT_CENTER
+                                        } else {
+                                            Align2::LEFT_CENTER
+                                        },
+                                        t(lang, "print.printer_loading"),
+                                        FontId::proportional(10.0),
+                                        p.muted,
+                                    );
+                                } else if let Some(err) = &error {
+                                    let (row, _) = ui.allocate_exact_size(
+                                        Vec2::new(inner_w, 40.0),
+                                        Sense::hover(),
+                                    );
+                                    let msg = format!(
+                                        "{} — {}",
+                                        t(lang, "print.printer_failed"),
+                                        err
+                                    );
+                                    let msg = ui::elide(
+                                        ui.painter(),
+                                        &msg,
+                                        FontId::proportional(9.6),
+                                        inner_w - 20.0,
+                                    );
+                                    ui.painter().text(
+                                        Pos2::new(
+                                            if rtl { row.right() - 10.0 } else { row.left() + 10.0 },
+                                            row.center().y,
+                                        ),
+                                        if rtl {
+                                            Align2::RIGHT_CENTER
+                                        } else {
+                                            Align2::LEFT_CENTER
+                                        },
+                                        msg,
+                                        FontId::proportional(9.6),
+                                        p.rose,
+                                    );
+                                } else if printers.is_empty() {
+                                    let (row, _) = ui.allocate_exact_size(
+                                        Vec2::new(inner_w, 30.0),
+                                        Sense::hover(),
+                                    );
+                                    ui.painter().text(
+                                        Pos2::new(
+                                            if rtl { row.right() - 10.0 } else { row.left() + 10.0 },
+                                            row.center().y,
+                                        ),
+                                        if rtl {
+                                            Align2::RIGHT_CENTER
+                                        } else {
+                                            Align2::LEFT_CENTER
+                                        },
+                                        t(lang, "print.printer_none"),
+                                        FontId::proportional(10.0),
+                                        p.muted,
+                                    );
+                                } else {
+                                    egui::ScrollArea::vertical()
+                                        .id_salt("printer_list")
+                                        .max_height(186.0)
+                                        .auto_shrink([false, true])
+                                        .show(ui, |ui| {
+                                            ui.set_width(inner_w);
+                                            ui.spacing_mut().item_spacing = Vec2::new(0.0, 2.0);
+                                            for printer in &printers {
+                                                let sub = if printer.is_default {
+                                                    Some(t(lang, "print.printer_default"))
+                                                } else {
+                                                    None
+                                                };
+                                                let selected = choice.as_deref()
+                                                    == Some(printer.name.as_str());
+                                                if option_row(
+                                                    ui,
+                                                    &printer.name,
+                                                    sub,
+                                                    selected,
+                                                ) {
+                                                    picked =
+                                                        Some(Some(printer.name.clone()));
+                                                }
+                                            }
+                                        });
+                                }
+
+                                ui.add_space(2.0);
+                                let (line, _) = ui.allocate_exact_size(
+                                    Vec2::new(inner_w, 1.0),
+                                    Sense::hover(),
+                                );
+                                ui.painter().rect_filled(line, 0, p.border_soft);
+                                ui.add_space(2.0);
+
+                                let (row, resp) = ui.allocate_exact_size(
+                                    Vec2::new(inner_w, 28.0),
+                                    Sense::click(),
+                                );
+                                if resp.hovered() {
+                                    ui.painter().rect_filled(
+                                        row,
+                                        ui::BUTTON_RADIUS,
+                                        p.card_alt,
+                                    );
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                ui.painter().text(
+                                    Pos2::new(
+                                        if rtl { row.right() - 10.0 } else { row.left() + 10.0 },
+                                        row.center().y,
+                                    ),
+                                    if rtl {
+                                        Align2::RIGHT_CENTER
+                                    } else {
+                                        Align2::LEFT_CENTER
+                                    },
+                                    t(lang, "print.printer_refresh"),
+                                    theme::semibold(9.8),
+                                    if loading { p.faint } else { p.accent },
+                                );
+                                if resp.clicked() && !loading {
+                                    refresh = true;
+                                }
+                            });
+                    });
+
+                if let Some(choice) = picked {
+                    self.set_printer_choice(choice);
+                } else if refresh {
+                    self.refresh_printers(ui.ctx());
+                } else {
+                    let popup_rect = area.response.rect;
+                    let ctx = ui.ctx();
+                    let outside = ctx.input(|input| {
+                        input.pointer.any_pressed()
+                            && input.pointer.interact_pos().map_or(false, |pos| {
+                                !popup_rect.contains(pos) && !sel.contains(pos)
+                            })
+                    });
+                    if outside || ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+                        self.printer_menu_open = false;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Empty state card for the Print view, with a shortcut to add files.
+    fn print_empty(&mut self, ui: &mut egui::Ui, width: f32) {
+        let p = self.palette;
+        let rtl = self.rtl();
+        let lang = self.lang;
+        let (area, _) = ui.allocate_exact_size(Vec2::new(width, 252.0), Sense::hover());
+        ui.painter()
+            .rect_filled(area, ui::CARD_RADIUS, p.card);
+        ui.painter().rect_stroke(
+            area,
+            ui::CARD_RADIUS,
+            Stroke::new(1.0, p.border_soft),
+            StrokeKind::Inside,
+        );
+        let center = Pos2::new(area.center().x, area.top() + 60.0);
+        ui.painter()
+            .circle_filled(center, 27.0, Palette::tint(p.accent, 24));
+        ui::paint_icon(
+            ui.painter(),
+            Rect::from_center_size(center, Vec2::splat(26.0)),
+            Icon::Print,
+            p.accent,
+        );
+        ui.painter().text(
+            Pos2::new(area.center().x, area.top() + 108.0),
+            Align2::CENTER_CENTER,
+            t(lang, "print.empty_title"),
+            theme::bold(15.0),
+            p.text,
+        );
+        let sub_rect = Rect::from_min_size(
+            Pos2::new(area.left() + 26.0, area.top() + 126.0),
+            Vec2::new(width - 52.0, 50.0),
+        );
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(sub_rect)
+                .layout(egui::Layout::top_down(Align::Center)),
+            |ui| {
+                ui.set_width(sub_rect.width());
+                ui::wrapped_text(
+                    ui,
+                    rtl,
+                    t(lang, "print.empty_sub"),
+                    FontId::proportional(10.5),
+                    p.muted,
+                    sub_rect.width(),
+                    1.0,
+                );
+            },
+        );
+        let btn_w = (width - 64.0).clamp(140.0, 220.0);
+        let btn_rect = Rect::from_center_size(
+            Pos2::new(area.center().x, area.bottom() - 40.0),
+            Vec2::new(btn_w, 36.0),
+        );
+        let resp = ui.interact(btn_rect, ui.scope_id().with("print_empty_add"), Sense::click());
+        ui.painter().rect_filled(
+            btn_rect,
+            ui::BUTTON_RADIUS,
+            if resp.hovered() {
+                p.accent_hover
+            } else {
+                p.accent
+            },
+        );
+        let galley = ui.painter().layout_no_wrap(
+            format!("+ {}", t(lang, "tray.add")),
+            theme::semibold(12.0),
+            p.on_accent,
+        );
+        ui.painter()
+            .galley(btn_rect.center() - galley.size() / 2.0, galley, p.on_accent);
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if resp.clicked() {
+            self.pick_print_files(ui.ctx());
+        }
+    }
+
+    /// One file in the print queue: ordinal, kind tag, name, size and the
+    /// reorder / remove controls. The row being printed is outlined.
+    fn print_row(
+        &self,
+        ui: &mut egui::Ui,
+        width: f32,
+        index: usize,
+        total: usize,
+        active: bool,
+    ) -> Option<PrintRowAction> {
+        let p = self.palette;
+        let rtl = self.rtl();
+        let lang = self.lang;
+        let item = &self.print_queue[index];
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 50.0), Sense::hover());
+        ui.painter().rect_filled(
+            rect,
+            ui::CARD_RADIUS,
+            if active { p.card_hover } else { p.card },
+        );
+        ui.painter().rect_stroke(
+            rect,
+            ui::CARD_RADIUS,
+            Stroke::new(
+                if active { 1.5 } else { 1.0 },
+                if active { p.accent } else { p.border_soft },
+            ),
+            StrokeKind::Inside,
+        );
+
+        let lead = if rtl { rect.right() } else { rect.left() };
+        let trail = if rtl { rect.left() } else { rect.right() };
+        let dir = if rtl { -1.0 } else { 1.0 };
+
+        // Ordinal badge.
+        let badge_c = Pos2::new(lead + dir * 22.0, rect.center().y);
+        ui.painter()
+            .circle_filled(badge_c, 12.0, if active { p.accent } else { p.card_alt });
+        ui.painter().text(
+            badge_c,
+            Align2::CENTER_CENTER,
+            (index + 1).to_string(),
+            theme::semibold(10.0),
+            if active { p.on_accent } else { p.muted },
+        );
+
+        // Controls sit against the trailing edge.
+        let mut action = None;
+        let ctrl_y = rect.center().y;
+        let remove_c = Pos2::new(trail - dir * 18.0, ctrl_y);
+        let remove_rect = Rect::from_center_size(remove_c, Vec2::splat(26.0));
+        let remove_live = !self.printing;
+        let remove_resp = ui.interact(
+            remove_rect,
+            ui.scope_id().with(("print_remove", index)),
+            Sense::click(),
+        );
+        if remove_live && remove_resp.hovered() {
+            ui.painter()
+                .rect_filled(remove_rect, ui::BUTTON_RADIUS, p.card_alt);
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        ui::paint_icon(
+            ui.painter(),
+            Rect::from_center_size(remove_c, Vec2::splat(10.0)),
+            Icon::Close,
+            if !remove_live {
+                p.faint
+            } else if remove_resp.hovered() {
+                p.text
+            } else {
+                p.muted
+            },
+        );
+        if remove_live && remove_resp.clicked() {
+            action = Some(PrintRowAction::Remove);
+        }
+
+        let mut controls_end = trail - dir * 34.0;
+        if total > 1 {
+            let up_c = Pos2::new(trail - dir * 62.0, ctrl_y);
+            let down_c = Pos2::new(trail - dir * 42.0, ctrl_y);
+            let up_live = !self.printing && index > 0;
+            let down_live = !self.printing && index + 1 < total;
+            for (c, icon, salt, live, act) in [
+                (up_c, Icon::ChevronUp, "print_up", up_live, PrintRowAction::Up),
+                (
+                    down_c,
+                    Icon::ChevronDown,
+                    "print_down",
+                    down_live,
+                    PrintRowAction::Down,
+                ),
+            ] {
+                let hit = Rect::from_center_size(c, Vec2::splat(20.0));
+                let resp = ui.interact(hit, ui.scope_id().with((salt, index)), Sense::click());
+                if live && resp.hovered() {
+                    ui.painter().rect_filled(hit, ui::BUTTON_RADIUS, p.card_alt);
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                ui::paint_icon(
+                    ui.painter(),
+                    Rect::from_center_size(c, Vec2::splat(11.0)),
+                    icon,
+                    if !live {
+                        Palette::tint(p.faint, 90)
+                    } else if resp.hovered() {
+                        p.text
+                    } else {
+                        p.muted
+                    },
+                );
+                if live && resp.clicked() {
+                    action = Some(act);
+                }
+            }
+            controls_end = trail - dir * 74.0;
+        }
+
+        // Kind tag.
+        let kind_color = match item.kind {
+            PrintKind::Presentation => p.amber,
+            PrintKind::Pdf => p.sky,
+            PrintKind::Image => p.accent,
+            PrintKind::Text => p.mint,
+        };
+        let tag = Rect::from_center_size(
+            Pos2::new(lead + dir * 67.0, rect.center().y),
+            Vec2::new(38.0, 18.0),
+        );
+        ui.painter().rect_filled(
+            tag,
+            ui::BUTTON_RADIUS,
+            Palette::tint(kind_color, 26),
+        );
+        ui.painter().text(
+            tag.center(),
+            Align2::CENTER_CENTER,
+            item.kind.tag(),
+            theme::semibold(8.6),
+            kind_color,
+        );
+
+        // Name and meta line.
+        let text_lead = lead + dir * 92.0;
+        let text_avail = ((controls_end - text_lead).abs() - 6.0).max(40.0);
+        let align = if rtl {
+            Align2::RIGHT_CENTER
+        } else {
+            Align2::LEFT_CENTER
+        };
+        let name = ui::elide(ui.painter(), &item.name, theme::semibold(11.0), text_avail);
+        ui.painter().text(
+            Pos2::new(text_lead, rect.top() + 16.0),
+            align,
+            name,
+            theme::semibold(11.0),
+            p.text,
+        );
+        let size_text = std::fs::metadata(&item.path)
+            .map(|meta| human_size(meta.len()))
+            .unwrap_or_default();
+        let meta = if size_text.is_empty() {
+            t(lang, item.kind.key()).to_owned()
+        } else {
+            format!("{} · {}", t(lang, item.kind.key()), size_text)
+        };
+        let meta = ui::elide(ui.painter(), &meta, FontId::proportional(9.2), text_avail);
+        ui.painter().text(
+            Pos2::new(text_lead, rect.top() + 34.0),
+            align,
+            meta,
+            FontId::proportional(9.2),
+            p.muted,
+        );
+
+        action
+    }
+
     fn tools(&mut self, ui: &mut egui::Ui, body: Rect) {
         let p = self.palette;
         let rtl = self.rtl();
@@ -2902,6 +4366,10 @@ impl KtoolApp {
             t(lang, "tools.sub"),
         );
 
+        let content = Rect::from_min_max(Pos2::new(body.left(), body.top() + 84.0), body.max);
+        if content.height() < 48.0 || content.width() < 100.0 {
+            return;
+        }
         let items = [
             (
                 Tab::Documents,
@@ -2959,111 +4427,193 @@ impl KtoolApp {
             ),
         ];
 
-        let top = body.top() + 92.0;
-        let gap = 14.0;
-        let cols = 3;
-        let card_w = (body.width() - gap * (cols as f32 - 1.0)) / cols as f32;
-        let card_h = ((body.bottom() - top - gap) / 2.0).clamp(150.0, 198.0);
-        for (index, (tab, op, icon, title, desc, tag, color)) in items.iter().enumerate() {
-            let row = index / cols;
-            let col = index % cols;
-            let x = if rtl {
-                body.right() - card_w * (col + 1) as f32 - gap * col as f32
-            } else {
-                body.left() + card_w * col as f32 + gap * col as f32
-            };
-            let y = top + row as f32 * (card_h + gap);
-            let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(card_w, card_h));
-            let resp = ui.interact(rect, ui.id().with(("tool_card", index)), Sense::click());
-            let hovered = resp.hovered();
-            ui.painter().rect_filled(
-                rect,
-                CornerRadius::same(18),
-                if hovered { p.card_hover } else { p.card },
-            );
-            ui.painter().rect_stroke(
-                rect,
-                CornerRadius::same(18),
-                Stroke::new(1.0, if hovered { p.accent } else { p.border_soft }),
-                StrokeKind::Inside,
-            );
+        let column = egui::Layout::top_down(if rtl { Align::Max } else { Align::Min });
+        ui.scope_builder(
+            egui::UiBuilder::new().max_rect(content).layout(column),
+            |ui| {
+                ui.set_width(content.width());
+                let width = (content.width() - 2.0).max(120.0);
+                let cols = if width >= 720.0 {
+                    3
+                } else if width >= 290.0 {
+                    2
+                } else {
+                    1
+                };
+                let gap = 10.0;
+                let card_w = (width - gap * (cols as f32 - 1.0)) / cols as f32;
+                let card_h = 122.0;
+                egui::ScrollArea::vertical()
+                    .id_salt("tools_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.set_width(width);
+                        let rows = items.len().div_ceil(cols);
+                        for row in 0..rows {
+                            let (row_rect, _) =
+                                ui.allocate_exact_size(Vec2::new(width, card_h), Sense::hover());
+                            for slot in 0..cols {
+                                let idx = row * cols + if rtl { cols - 1 - slot } else { slot };
+                                let Some(item) = items.get(idx) else {
+                                    continue;
+                                };
+                                let (tab, op, icon, title, desc, tag, color) = *item;
+                                let rect = Rect::from_min_size(
+                                    Pos2::new(
+                                        row_rect.left() + slot as f32 * (card_w + gap),
+                                        row_rect.top(),
+                                    ),
+                                    Vec2::new(card_w, card_h),
+                                );
+                                let resp = ui.interact(
+                                    rect,
+                                    ui.scope_id().with(("tool_card", idx)),
+                                    Sense::click(),
+                                );
+                                let hovered = resp.hovered();
+                                ui.painter().rect_filled(
+                                    rect,
+                                    ui::CARD_RADIUS,
+                                    if hovered { p.card_hover } else { p.card },
+                                );
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    ui::CARD_RADIUS,
+                                    Stroke::new(
+                                        1.0,
+                                        if hovered { p.accent } else { p.border_soft },
+                                    ),
+                                    StrokeKind::Inside,
+                                );
 
-            let tag_rect = Rect::from_min_size(
-                Pos2::new(
-                    if rtl { rect.left() + 14.0 } else { rect.right() - 58.0 },
-                    rect.top() + 14.0,
-                ),
-                Vec2::new(44.0, 20.0),
-            );
-            ui.painter()
-                .rect_filled(tag_rect, ui::BUTTON_RADIUS, Palette::tint(*color, 26));
-            ui.painter().text(
-                tag_rect.center(),
-                Align2::CENTER_CENTER,
-                *tag,
-                theme::semibold(8.0),
-                *color,
-            );
+                                let tag_w = 38.0;
+                                let tag_h = 16.0;
+                                let tag_rect = Rect::from_min_size(
+                                    Pos2::new(
+                                        if rtl {
+                                            rect.left() + 12.0
+                                        } else {
+                                            rect.right() - 12.0 - tag_w
+                                        },
+                                        rect.top() + 10.0,
+                                    ),
+                                    Vec2::new(tag_w, tag_h),
+                                );
+                                ui.painter().rect_filled(
+                                    tag_rect,
+                                    ui::BUTTON_RADIUS,
+                                    Palette::tint(color, 26),
+                                );
+                                ui.painter().text(
+                                    tag_rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    tag,
+                                    theme::semibold(8.0),
+                                    color,
+                                );
 
-            let icon_center = Pos2::new(
-                if rtl { rect.right() - 46.0 } else { rect.left() + 46.0 },
-                rect.top() + 46.0,
-            );
-            ui.painter()
-                .circle_filled(icon_center, 23.0, Palette::tint(*color, 24));
-            ui::paint_icon(
-                ui.painter(),
-                Rect::from_center_size(icon_center, Vec2::splat(22.0)),
-                *icon,
-                *color,
-            );
+                                let icon_center = Pos2::new(
+                                    if rtl {
+                                        rect.right() - 28.0
+                                    } else {
+                                        rect.left() + 28.0
+                                    },
+                                    rect.top() + 24.0,
+                                );
+                                ui.painter().circle_filled(
+                                    icon_center,
+                                    16.0,
+                                    Palette::tint(color, 24),
+                                );
+                                ui::paint_icon(
+                                    ui.painter(),
+                                    Rect::from_center_size(icon_center, Vec2::splat(16.0)),
+                                    icon,
+                                    color,
+                                );
 
-            let text_x = if rtl { rect.right() - 18.0 } else { rect.left() + 18.0 };
-            let align = if rtl { Align2::RIGHT_TOP } else { Align2::LEFT_TOP };
-            ui.painter().text(
-                Pos2::new(text_x, rect.top() + 84.0),
-                align,
-                t(lang, title),
-                theme::semibold(14.5),
-                p.text,
-            );
-            let desc_w = rect.width() - 36.0;
-            paint_wrapped(
-                ui.painter(),
-                Rect::from_min_size(Pos2::new(text_x, rect.top() + 106.0), Vec2::new(desc_w, 42.0)),
-                t(lang, desc),
-                FontId::proportional(10.0),
-                p.muted,
-                1.25,
-                rtl,
-            );
-            let open = Rect::from_min_size(
-                Pos2::new(
-                    if rtl { rect.right() - 96.0 } else { rect.left() + 18.0 },
-                    rect.bottom() - 34.0,
-                ),
-                Vec2::new(78.0, 22.0),
-            );
-            ui.painter().text(
-                Pos2::new(
-                    if rtl { open.right() } else { open.left() },
-                    open.center().y,
-                ),
-                if rtl { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER },
-                format!("{}  →", t(lang, "tools.use")),
-                theme::semibold(9.5),
-                if hovered { p.accent } else { p.faint },
-            );
+                                let title_font = theme::semibold(12.5);
+                                let title_max =
+                                    (card_w - 24.0 - 48.0 - tag_w - 4.0).max(40.0);
+                                let title_text = ui::elide(
+                                    ui.painter(),
+                                    t(lang, title),
+                                    title_font.clone(),
+                                    title_max,
+                                );
+                                ui.painter().text(
+                                    Pos2::new(
+                                        if rtl {
+                                            icon_center.x - 24.0
+                                        } else {
+                                            icon_center.x + 24.0
+                                        },
+                                        rect.top() + 24.0,
+                                    ),
+                                    if rtl {
+                                        Align2::RIGHT_CENTER
+                                    } else {
+                                        Align2::LEFT_CENTER
+                                    },
+                                    title_text,
+                                    title_font,
+                                    p.text,
+                                );
 
-            if hovered {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            if resp.clicked() {
-                self.view = View::Studio;
-                self.tab = *tab;
-                self.choose_op(*op);
-            }
-        }
+                                let desc_w = (card_w - 24.0).max(60.0);
+                                let desc_min = if rtl {
+                                    rect.right() - 12.0 - desc_w
+                                } else {
+                                    rect.left() + 12.0
+                                };
+                                paint_wrapped(
+                                    ui.painter(),
+                                    Rect::from_min_size(
+                                        Pos2::new(desc_min, rect.top() + 43.0),
+                                        Vec2::new(desc_w, 56.0),
+                                    ),
+                                    t(lang, desc),
+                                    FontId::proportional(9.2),
+                                    p.muted,
+                                    1.14,
+                                    rtl,
+                                );
+
+                                ui.painter().text(
+                                    Pos2::new(
+                                        if rtl {
+                                            rect.right() - 12.0
+                                        } else {
+                                            rect.left() + 12.0
+                                        },
+                                        rect.bottom() - 13.0,
+                                    ),
+                                    if rtl {
+                                        Align2::RIGHT_CENTER
+                                    } else {
+                                        Align2::LEFT_CENTER
+                                    },
+                                    format!("{}  →", t(lang, "tools.use")),
+                                    theme::semibold(9.5),
+                                    if hovered { p.accent } else { p.faint },
+                                );
+
+                                if hovered {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if resp.clicked() {
+                                    self.view = View::Studio;
+                                    self.tab = tab;
+                                    self.choose_op(op);
+                                }
+                            }
+                            if row + 1 < rows {
+                                ui.add_space(gap);
+                            }
+                        }
+                    });
+            },
+        );
     }
 
     fn activity(&mut self, ui: &mut egui::Ui, body: Rect) {
@@ -3079,143 +4629,430 @@ impl KtoolApp {
             t(lang, "activity.sub"),
         );
 
-        let top = body.top() + 92.0;
-        if self.log.is_empty() {
-            let rect = Rect::from_min_size(
-                Pos2::new(body.left(), top),
-                Vec2::new(body.width(), (body.bottom() - top).min(300.0)),
+        if !self.log.is_empty() {
+            let clear_rect = Rect::from_min_size(
+                Pos2::new(
+                    if rtl { body.left() } else { body.right() - 88.0 },
+                    body.top() + 4.0,
+                ),
+                Vec2::new(88.0, 24.0),
             );
-            ui.painter()
-                .rect_filled(rect, CornerRadius::same(18), p.card);
-            ui.painter().rect_stroke(
-                rect,
-                CornerRadius::same(18),
-                Stroke::new(1.0, p.border_soft),
-                StrokeKind::Inside,
+            let clear = ui.interact(
+                clear_rect,
+                ui.scope_id().with("activity_clear"),
+                Sense::click(),
             );
-            let center = rect.center();
-            ui.painter()
-                .circle_filled(center - Vec2::new(0.0, 26.0), 28.0, Palette::tint(p.accent, 22));
-            ui::paint_icon(
-                ui.painter(),
-                Rect::from_center_size(center - Vec2::new(0.0, 26.0), Vec2::splat(24.0)),
-                Icon::Activity,
-                p.accent,
-            );
+            if clear.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                ui.painter()
+                    .rect_filled(clear_rect, ui::BUTTON_RADIUS, p.card_hover);
+            }
             ui.painter().text(
-                center + Vec2::new(0.0, 22.0),
+                clear_rect.center(),
                 Align2::CENTER_CENTER,
-                t(lang, "activity.empty"),
-                theme::semibold(15.0),
-                p.text,
+                ui::elide(
+                    ui.painter(),
+                    t(lang, "activity.clear"),
+                    FontId::proportional(9.5),
+                    82.0,
+                ),
+                FontId::proportional(9.5),
+                if clear.hovered() { p.text } else { p.faint },
             );
-            ui.painter().text(
-                center + Vec2::new(0.0, 43.0),
-                Align2::CENTER_CENTER,
-                t(lang, "activity.empty_sub"),
-                FontId::proportional(10.5),
-                p.muted,
-            );
+            if clear.clicked() {
+                self.log.clear();
+            }
+        }
+
+        let content = Rect::from_min_max(Pos2::new(body.left(), body.top() + 84.0), body.max);
+        if content.height() < 48.0 || content.width() < 100.0 {
             return;
         }
+        let column = egui::Layout::top_down(if rtl { Align::Max } else { Align::Min });
+        ui.scope_builder(
+            egui::UiBuilder::new().max_rect(content).layout(column),
+            |ui| {
+                ui.set_width(content.width());
+                let width = (content.width() - 2.0).max(120.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("activity_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.set_width(width);
+                        if self.log.is_empty() {
+                            let h = (content.height() - 4.0).clamp(160.0, 300.0);
+                            let (rect, _) =
+                                ui.allocate_exact_size(Vec2::new(width, h), Sense::hover());
+                            ui.painter().rect_filled(
+                                rect,
+                                ui::CARD_RADIUS,
+                                p.card,
+                            );
+                            ui.painter().rect_stroke(
+                                rect,
+                                ui::CARD_RADIUS,
+                                Stroke::new(1.0, p.border_soft),
+                                StrokeKind::Inside,
+                            );
+                            let center = rect.center();
+                            let badge = center - Vec2::new(0.0, 28.0);
+                            ui.painter().circle_filled(
+                                badge,
+                                24.0,
+                                Palette::tint(p.accent, 22),
+                            );
+                            ui::paint_icon(
+                                ui.painter(),
+                                Rect::from_center_size(badge, Vec2::splat(20.0)),
+                                Icon::Activity,
+                                p.accent,
+                            );
+                            let title = theme::semibold(14.0);
+                            let title_text = ui::elide(
+                                ui.painter(),
+                                t(lang, "activity.empty"),
+                                title.clone(),
+                                (width - 24.0).max(60.0),
+                            );
+                            ui.painter().text(
+                                center + Vec2::new(0.0, 14.0),
+                                Align2::CENTER_CENTER,
+                                title_text,
+                                title,
+                                p.text,
+                            );
+                            let sub_font = FontId::proportional(9.8);
+                            let sub_text = ui::elide(
+                                ui.painter(),
+                                t(lang, "activity.empty_sub"),
+                                sub_font.clone(),
+                                (width - 28.0).max(60.0),
+                            );
+                            ui.painter().text(
+                                center + Vec2::new(0.0, 36.0),
+                                Align2::CENTER_CENTER,
+                                sub_text,
+                                sub_font,
+                                p.muted,
+                            );
+                            return;
+                        }
+                        let total = self.log.len();
+                        for (index, entry) in self.log.clone().into_iter().enumerate() {
+                            let (rect, resp) = ui.allocate_exact_size(
+                                Vec2::new(width, 54.0),
+                                Sense::hover(),
+                            );
+                            ui.painter().rect_filled(
+                                rect,
+                                ui::CARD_RADIUS,
+                                if resp.hovered() { p.card_hover } else { p.card },
+                            );
+                            ui.painter().rect_stroke(
+                                rect,
+                                ui::CARD_RADIUS,
+                                Stroke::new(1.0, p.border_soft),
+                                StrokeKind::Inside,
+                            );
+                            let icon_center = Pos2::new(
+                                if rtl {
+                                    rect.right() - 26.0
+                                } else {
+                                    rect.left() + 26.0
+                                },
+                                rect.center().y,
+                            );
+                            ui.painter().circle_filled(
+                                icon_center,
+                                14.0,
+                                Palette::tint(
+                                    if entry.ok { p.mint } else { p.rose },
+                                    24,
+                                ),
+                            );
+                            ui::paint_icon(
+                                ui.painter(),
+                                Rect::from_center_size(icon_center, Vec2::splat(12.0)),
+                                if entry.ok { Icon::Check } else { Icon::Close },
+                                if entry.ok { p.mint } else { p.rose },
+                            );
+                            let text_x = if rtl {
+                                icon_center.x - 22.0
+                            } else {
+                                icon_center.x + 22.0
+                            };
+                            let align = if rtl {
+                                Align2::RIGHT_CENTER
+                            } else {
+                                Align2::LEFT_CENTER
+                            };
+                            let text_max = (width - 26.0 * 2.0 - 22.0 - 52.0).max(50.0);
+                            let title = theme::semibold(11.5);
+                            let title_text = ui::elide(
+                                ui.painter(),
+                                &entry.title,
+                                title.clone(),
+                                text_max,
+                            );
+                            ui.painter().text(
+                                Pos2::new(text_x, rect.center().y - 8.0),
+                                align,
+                                title_text,
+                                title,
+                                p.text,
+                            );
+                            let detail_font = FontId::proportional(9.0);
+                            let detail = ui::elide(
+                                ui.painter(),
+                                &entry.detail,
+                                detail_font.clone(),
+                                text_max,
+                            );
+                            ui.painter().text(
+                                Pos2::new(text_x, rect.center().y + 9.0),
+                                align,
+                                detail,
+                                detail_font,
+                                p.muted,
+                            );
+                            ui.painter().text(
+                                Pos2::new(
+                                    if rtl {
+                                        rect.left() + 12.0
+                                    } else {
+                                        rect.right() - 12.0
+                                    },
+                                    rect.center().y,
+                                ),
+                                if rtl {
+                                    Align2::LEFT_CENTER
+                                } else {
+                                    Align2::RIGHT_CENTER
+                                },
+                                entry.time,
+                                FontId::proportional(8.8),
+                                p.faint,
+                            );
+                            if index + 1 < total {
+                                ui.add_space(6.0);
+                            }
+                        }
+                    });
+            },
+        );
+    }
 
-        let clear_rect = Rect::from_min_size(
+    /// Notifications centre: every toast Ktool has raised, newest first, with
+    /// unread markers and a clear-all action.
+    fn notifications(&mut self, ui: &mut egui::Ui, body: Rect) {
+        let p = self.palette;
+        let rtl = self.rtl();
+        let lang = self.lang;
+        view_header(
+            ui,
+            body,
+            &p,
+            rtl,
+            t(lang, "notif.title"),
+            t(lang, "notif.sub"),
+        );
+
+        let content = Rect::from_min_max(Pos2::new(body.left(), body.top() + 84.0), body.max);
+        if content.height() < 48.0 || content.width() < 100.0 {
+            return;
+        }
+        let width = (content.width() - 2.0).max(160.0);
+        let empty = self.notifications.is_empty();
+        let footer_h = if empty { 0.0 } else { 40.0 };
+        let list_rect = Rect::from_min_max(
+            content.min,
             Pos2::new(
-                if rtl { body.left() } else { body.right() - 90.0 },
-                body.top() + 58.0,
+                content.right(),
+                (content.bottom() - footer_h).max(content.top() + 40.0),
             ),
-            Vec2::new(90.0, 24.0),
         );
-        let clear = ui.interact(clear_rect, ui.id().with("activity_clear"), Sense::click());
-        if clear.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            ui.painter()
-                .rect_filled(clear_rect, ui::BUTTON_RADIUS, p.card_hover);
-        }
-        ui.painter().text(
-            clear_rect.center(),
-            Align2::CENTER_CENTER,
-            t(lang, "activity.clear"),
-            FontId::proportional(9.5),
-            if clear.hovered() { p.text } else { p.faint },
-        );
-        if clear.clicked() {
-            self.log.clear();
-        }
+        let column = egui::Layout::top_down(if rtl { Align::Max } else { Align::Min });
 
-        let mut y = top;
-        for entry in self.log.clone() {
-            let rect = Rect::from_min_size(
-                Pos2::new(body.left(), y),
-                Vec2::new(body.width(), 58.0),
+        ui.scope_builder(
+            egui::UiBuilder::new().max_rect(list_rect).layout(column),
+            |ui| {
+                ui.set_width(content.width());
+                egui::ScrollArea::vertical()
+                    .id_salt("notif_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.set_width(width);
+                        if self.notifications.is_empty() {
+                            let (area, _) =
+                                ui.allocate_exact_size(Vec2::new(width, 216.0), Sense::hover());
+                            ui.painter().rect_filled(area, ui::CARD_RADIUS, p.card);
+                            ui.painter().rect_stroke(
+                                area,
+                                ui::CARD_RADIUS,
+                                Stroke::new(1.0, p.border_soft),
+                                StrokeKind::Inside,
+                            );
+                            let center = Pos2::new(area.center().x, area.top() + 56.0);
+                            ui.painter()
+                                .circle_filled(center, 26.0, Palette::tint(p.accent, 26));
+                            ui::paint_icon(
+                                ui.painter(),
+                                Rect::from_center_size(center, Vec2::splat(24.0)),
+                                Icon::Bell,
+                                p.accent,
+                            );
+                            ui.painter().text(
+                                Pos2::new(area.center().x, area.top() + 104.0),
+                                Align2::CENTER_CENTER,
+                                t(lang, "notif.empty_title"),
+                                theme::bold(15.0),
+                                p.text,
+                            );
+                            let sub_rect = Rect::from_min_size(
+                                Pos2::new(area.left() + 26.0, area.top() + 122.0),
+                                Vec2::new(width - 52.0, 44.0),
+                            );
+                            ui.scope_builder(
+                                egui::UiBuilder::new()
+                                    .max_rect(sub_rect)
+                                    .layout(egui::Layout::top_down(Align::Center)),
+                                |ui| {
+                                    ui.set_width(sub_rect.width());
+                                    ui::wrapped_text(
+                                        ui,
+                                        rtl,
+                                        t(lang, "notif.empty_sub"),
+                                        FontId::proportional(10.5),
+                                        p.muted,
+                                        sub_rect.width(),
+                                        1.0,
+                                    );
+                                },
+                            );
+                            return;
+                        }
+
+                        let total = self.notifications.len();
+                        for index in 0..total {
+                            let notice = self.notifications[index].clone();
+                            let (rect, _) =
+                                ui.allocate_exact_size(Vec2::new(width, 54.0), Sense::hover());
+                            ui.painter().rect_filled(rect, ui::CARD_RADIUS, p.card);
+                            ui.painter().rect_stroke(
+                                rect,
+                                ui::CARD_RADIUS,
+                                Stroke::new(
+                                    1.0,
+                                    if notice.read { p.border_soft } else { p.border },
+                                ),
+                                StrokeKind::Inside,
+                            );
+
+                            let lead = if rtl { rect.right() } else { rect.left() };
+                            let trail = if rtl { rect.left() } else { rect.right() };
+                            let dir = if rtl { -1.0 } else { 1.0 };
+                            let tone = if notice.ok { p.mint } else { p.rose };
+                            let badge = Pos2::new(lead + dir * 26.0, rect.center().y);
+                            ui.painter()
+                                .circle_filled(badge, 13.0, Palette::tint(tone, 30));
+                            ui::paint_icon(
+                                ui.painter(),
+                                Rect::from_center_size(badge, Vec2::splat(12.0)),
+                                if notice.ok { Icon::Check } else { Icon::Close },
+                                tone,
+                            );
+
+                            let text_lead = lead + dir * 50.0;
+                            let text_avail = ((trail - dir * 26.0 - text_lead).abs() - 6.0).max(60.0);
+                            let message = ui::elide(
+                                ui.painter(),
+                                &notice.message,
+                                if notice.read {
+                                    FontId::proportional(11.0)
+                                } else {
+                                    theme::semibold(11.0)
+                                },
+                                text_avail,
+                            );
+                            ui.painter().text(
+                                Pos2::new(text_lead, rect.top() + 18.0),
+                                if rtl { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER },
+                                message,
+                                if notice.read {
+                                    FontId::proportional(11.0)
+                                } else {
+                                    theme::semibold(11.0)
+                                },
+                                p.text,
+                            );
+                            let meta = if notice.read {
+                                notice.time.clone()
+                            } else {
+                                format!(
+                                    "{} · {}",
+                                    notice.time,
+                                    t(lang, "notif.unread")
+                                )
+                            };
+                            ui.painter().text(
+                                Pos2::new(text_lead, rect.top() + 36.0),
+                                if rtl { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER },
+                                meta,
+                                FontId::proportional(9.2),
+                                if notice.read { p.faint } else { p.accent },
+                            );
+                            if !notice.read {
+                                ui.painter().circle_filled(
+                                    Pos2::new(trail - dir * 14.0, rect.center().y),
+                                    4.0,
+                                    p.accent,
+                                );
+                            }
+                            if index + 1 < total {
+                                ui.add_space(6.0);
+                            }
+                        }
+                    });
+            },
+        );
+
+        if !empty {
+            let footer_rect = Rect::from_min_max(
+                Pos2::new(content.left(), list_rect.bottom() + 4.0),
+                content.max,
             );
-            if y + 58.0 > body.bottom() {
-                break;
-            }
-            let resp = ui.interact(rect, ui.id().with(("log", y as i32)), Sense::hover());
-            ui.painter().rect_filled(
-                rect,
-                CornerRadius::same(14),
-                if resp.hovered() { p.card_hover } else { p.card },
+            ui.scope_builder(
+                egui::UiBuilder::new().max_rect(footer_rect).layout(column),
+                |ui| {
+                    ui.set_width(content.width());
+                    let unread = self.unread_notices();
+                    let count = self.notifications.len();
+                    let summary = if unread > 0 {
+                        format!("{} · {} {}", count, unread, t(lang, "notif.unread"))
+                    } else {
+                        count.to_string()
+                    };
+                    let (row, _) =
+                        ui.allocate_exact_size(Vec2::new(content.width(), 30.0), Sense::hover());
+                    ui.painter().text(
+                        ui::text_pos(row, rtl, 2.0, row.center().y),
+                        if rtl { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER },
+                        summary,
+                        FontId::proportional(9.6),
+                        p.muted,
+                    );
+                    let btn = Rect::from_min_size(
+                        Pos2::new(
+                            if rtl { row.left() } else { row.right() - 96.0 },
+                            row.center().y - 15.0,
+                        ),
+                        Vec2::new(96.0, 30.0),
+                    );
+                    if popup_button(ui, &p, btn, t(lang, "notif.clear"), false) {
+                        self.clear_notices();
+                    }
+                },
             );
-            ui.painter().rect_stroke(
-                rect,
-                CornerRadius::same(14),
-                Stroke::new(1.0, p.border_soft),
-                StrokeKind::Inside,
-            );
-            let icon_center = Pos2::new(
-                if rtl { rect.right() - 34.0 } else { rect.left() + 34.0 },
-                rect.center().y,
-            );
-            ui.painter().circle_filled(
-                icon_center,
-                15.0,
-                Palette::tint(if entry.ok { p.mint } else { p.rose }, 24),
-            );
-            ui::paint_icon(
-                ui.painter(),
-                Rect::from_center_size(icon_center, Vec2::splat(12.0)),
-                if entry.ok { Icon::Check } else { Icon::Close },
-                if entry.ok { p.mint } else { p.rose },
-            );
-            let text_x = if rtl { icon_center.x - 24.0 } else { icon_center.x + 24.0 };
-            let align = if rtl { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER };
-            ui.painter().text(
-                Pos2::new(text_x, rect.center().y - 8.0),
-                align,
-                ui::elide(
-                    ui.painter(),
-                    &entry.title,
-                    theme::semibold(11.5),
-                    rect.width() - 150.0,
-                ),
-                theme::semibold(11.5),
-                p.text,
-            );
-            ui.painter().text(
-                Pos2::new(text_x, rect.center().y + 9.0),
-                align,
-                ui::elide(
-                    ui.painter(),
-                    &entry.detail,
-                    FontId::proportional(9.2),
-                    rect.width() - 150.0,
-                ),
-                FontId::proportional(9.2),
-                p.muted,
-            );
-            ui.painter().text(
-                Pos2::new(
-                    if rtl { rect.left() + 16.0 } else { rect.right() - 16.0 },
-                    rect.center().y,
-                ),
-                if rtl { Align2::LEFT_CENTER } else { Align2::RIGHT_CENTER },
-                entry.time,
-                FontId::proportional(9.0),
-                p.faint,
-            );
-            y += 64.0;
         }
     }
 
@@ -3232,114 +5069,161 @@ impl KtoolApp {
             t(lang, "settings.sub"),
         );
 
-        let inner = Rect::from_min_max(
-            Pos2::new(body.left(), body.top() + 84.0),
-            body.max,
-        );
-        let total_w = inner.width().min(1060.0);
-        let gap = 26.0;
-        let left_w = (total_w * 0.41).clamp(330.0, 450.0);
-        let right_w = (total_w - left_w - gap).max(300.0);
-        let (left_rect, right_rect) = if rtl {
-            (
-                Rect::from_min_size(
-                    Pos2::new(inner.right() - left_w, inner.top()),
-                    Vec2::new(left_w, inner.height()),
-                ),
-                Rect::from_min_size(
-                    Pos2::new(inner.right() - left_w - gap - right_w, inner.top()),
-                    Vec2::new(right_w, inner.height()),
-                ),
-            )
-        } else {
-            (
-                Rect::from_min_size(inner.min, Vec2::new(left_w, inner.height())),
-                Rect::from_min_size(
-                    Pos2::new(inner.left() + left_w + gap, inner.top()),
-                    Vec2::new(right_w, inner.height()),
-                ),
-            )
-        };
-
+        let content = Rect::from_min_max(Pos2::new(body.left(), body.top() + 84.0), body.max);
+        if content.height() < 48.0 || content.width() < 100.0 {
+            return;
+        }
+        let column = egui::Layout::top_down(if rtl { Align::Max } else { Align::Min });
         ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(left_rect)
-                .layout(egui::Layout::top_down(if rtl { Align::Max } else { Align::Min })),
+            egui::UiBuilder::new().max_rect(content).layout(column),
             |ui| {
-                ui.set_width(left_w);
-                section_label(ui, &p, rtl, t(lang, "settings.accent"));
-                let (accent_note, _) =
-                    ui.allocate_exact_size(Vec2::new(left_w, 15.0), Sense::hover());
-                ui.painter().text(
-                    ui::text_pos(accent_note, rtl, 0.0, accent_note.center().y),
-                    if rtl { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER },
-                    t(lang, "settings.accent_note"),
-                    FontId::proportional(9.0),
-                    p.faint,
-                );
-                ui.add_space(6.0);
-                self.accent_row(ui, left_w);
-                ui.add_space(18.0);
+                ui.set_width(content.width());
+                let width = (content.width() - 2.0).min(600.0);
+                let offset = ((content.width() - 2.0 - width) / 2.0).max(0.0);
+                let mut sections = |ui: &mut egui::Ui| {
+                    ui.set_width(width);
 
-                section_label(ui, &p, rtl, t(lang, "settings.appearance"));
-                ui.add_space(8.0);
-                self.theme_tiles(ui, left_w);
-                ui.add_space(18.0);
+                    section_label(ui, &p, rtl, t(lang, "settings.accent"));
+                    let (accent_note, _) =
+                        ui.allocate_exact_size(Vec2::new(width, 15.0), Sense::hover());
+                    let note_font = FontId::proportional(9.0);
+                    let note = ui::elide(
+                        ui.painter(),
+                        t(lang, "settings.accent_note"),
+                        note_font.clone(),
+                        (width - 2.0).max(60.0),
+                    );
+                    ui.painter().text(
+                        ui::text_pos(accent_note, rtl, 0.0, accent_note.center().y),
+                        if rtl { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER },
+                        note,
+                        note_font,
+                        p.faint,
+                    );
+                    ui.add_space(6.0);
+                    self.accent_row(ui, width);
+                    ui.add_space(16.0);
 
-                section_label(ui, &p, rtl, t(lang, "settings.language"));
-                ui.add_space(8.0);
-                let names = [Lang::En.name(), Lang::Fr.name(), Lang::Ar.name()];
-                let selected = match self.lang {
-                    Lang::En => 0,
-                    Lang::Fr => 1,
-                    Lang::Ar => 2,
+                    section_label(ui, &p, rtl, t(lang, "settings.appearance"));
+                    ui.add_space(8.0);
+                    self.theme_tiles(ui, width);
+                    ui.add_space(16.0);
+
+                    section_label(ui, &p, rtl, t(lang, "settings.font"));
+                    let (font_note, _) =
+                        ui.allocate_exact_size(Vec2::new(width, 15.0), Sense::hover());
+                    let note_font = FontId::proportional(9.0);
+                    let note = ui::elide(
+                        ui.painter(),
+                        t(lang, "settings.font_note"),
+                        note_font.clone(),
+                        (width - 2.0).max(60.0),
+                    );
+                    ui.painter().text(
+                        ui::text_pos(font_note, rtl, 0.0, font_note.center().y),
+                        if rtl { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER },
+                        note,
+                        note_font,
+                        p.faint,
+                    );
+                    ui.add_space(6.0);
+                    let font_names = [
+                        t(lang, "font.small"),
+                        t(lang, "font.normal"),
+                        t(lang, "font.large"),
+                        t(lang, "font.xlarge"),
+                    ];
+                    let font_selected = crate::model::FONT_SCALES
+                        .iter()
+                        .position(|scale| (scale - self.font_scale).abs() < 0.001)
+                        .unwrap_or(1);
+                    let font_w = width.min(420.0);
+                    let (font_bg, _) =
+                        ui.allocate_exact_size(Vec2::new(width, 34.0), Sense::hover());
+                    let font_target = Rect::from_min_size(
+                        Pos2::new(
+                            if rtl {
+                                font_bg.right() - font_w
+                            } else {
+                                font_bg.left()
+                            },
+                            font_bg.top(),
+                        ),
+                        Vec2::new(font_w, 34.0),
+                    );
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(font_target), |ui| {
+                        if let Some(index) =
+                            ui::segmented(ui, &p, rtl, "settings_font", &font_names, font_selected)
+                        {
+                            self.set_font_scale(crate::model::FONT_SCALES[index], ui.ctx());
+                        }
+                    });
+                    ui.add_space(16.0);
+
+                    section_label(ui, &p, rtl, t(lang, "settings.language"));
+                    ui.add_space(8.0);
+                    let names = [Lang::En.name(), Lang::Fr.name(), Lang::Ar.name()];
+                    let selected = match self.lang {
+                        Lang::En => 0,
+                        Lang::Fr => 1,
+                        Lang::Ar => 2,
+                    };
+                    let lang_w = width.min(420.0);
+                    let (lang_bg, _) =
+                        ui.allocate_exact_size(Vec2::new(width, 34.0), Sense::hover());
+                    let target = Rect::from_min_size(
+                        Pos2::new(
+                            if rtl {
+                                lang_bg.right() - lang_w
+                            } else {
+                                lang_bg.left()
+                            },
+                            lang_bg.top(),
+                        ),
+                        Vec2::new(lang_w, 34.0),
+                    );
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(target), |ui| {
+                        if let Some(index) =
+                            ui::segmented(ui, &p, rtl, "settings_lang", &names, selected)
+                        {
+                            self.set_language(Lang::all()[index]);
+                        }
+                    });
+                    ui.add_space(16.0);
+
+                    section_label(ui, &p, rtl, t(lang, "settings.output"));
+                    ui.add_space(8.0);
+                    self.settings_output(ui, width);
+                    ui.add_space(16.0);
+
+                    section_label(ui, &p, rtl, t(lang, "settings.engine"));
+                    ui.add_space(8.0);
+                    self.settings_engine(ui, width);
+                    ui.add_space(16.0);
+
+                    section_label(ui, &p, rtl, t(lang, "settings.about"));
+                    ui.add_space(8.0);
+                    self.settings_about(ui, width);
+                    ui.add_space(8.0);
                 };
-                let lang_w = left_w.min(420.0);
-                let (lang_bg, _) =
-                    ui.allocate_exact_size(Vec2::new(left_w, 34.0), Sense::hover());
-                let target = Rect::from_min_size(
-                    Pos2::new(
-                        if rtl {
-                            lang_bg.right() - lang_w
+
+                egui::ScrollArea::vertical()
+                    .id_salt("settings_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if offset > 0.0 {
+                            ui.horizontal(|ui| {
+                                ui.add_space(offset);
+                                ui.vertical(|ui| sections(ui));
+                            });
                         } else {
-                            lang_bg.left()
-                        },
-                        lang_bg.top(),
-                    ),
-                    Vec2::new(lang_w, 34.0),
-                );
-                ui.scope_builder(egui::UiBuilder::new().max_rect(target), |ui| {
-                    if let Some(index) =
-                        ui::segmented(ui, &p, rtl, "settings_lang", &names, selected)
-                    {
-                        self.set_language(Lang::all()[index]);
-                    }
-                });
-            },
-        );
-
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(right_rect)
-                .layout(egui::Layout::top_down(if rtl { Align::Max } else { Align::Min })),
-            |ui| {
-                ui.set_width(right_w);
-                section_label(ui, &p, rtl, t(lang, "settings.output"));
-                ui.add_space(8.0);
-                self.settings_output(ui, right_w);
-                ui.add_space(18.0);
-
-                section_label(ui, &p, rtl, t(lang, "settings.engine"));
-                ui.add_space(8.0);
-                self.settings_engine(ui, right_w);
-                ui.add_space(18.0);
-
-                section_label(ui, &p, rtl, t(lang, "settings.about"));
-                ui.add_space(8.0);
-                self.settings_about(ui, right_w);
+                            ui.vertical(|ui| sections(ui));
+                        }
+                    });
             },
         );
     }
+
 
     fn accent_row(&mut self, ui: &mut egui::Ui, width: f32) {
         let p = self.palette;
@@ -3358,7 +5242,7 @@ impl KtoolApp {
                 row.left() + cell_w * index as f32 + gap * index as f32
             };
             let cell = Rect::from_min_size(Pos2::new(x, row.top()), Vec2::new(cell_w, 74.0));
-            let resp = ui.interact(cell, ui.id().with(("accent", index)), Sense::click());
+            let resp = ui.interact(cell, ui.scope_id().with(("accent", index)), Sense::click());
             let selected = self.accent == *accent;
             let ap = Palette::make(self.theme, *accent);
             let center = Pos2::new(cell.center().x, cell.top() + 22.0);
@@ -3417,13 +5301,13 @@ impl KtoolApp {
                 row.left() + tile_w * index as f32 + gap * index as f32
             };
             let tile = Rect::from_min_size(Pos2::new(x, row.top()), Vec2::new(tile_w, 96.0));
-            let resp = ui.interact(tile, ui.id().with(("theme_tile2", index)), Sense::click());
+            let resp = ui.interact(tile, ui.scope_id().with(("theme_tile2", index)), Sense::click());
             let selected = self.theme == *mode;
             let mp = Palette::make(*mode, self.accent);
-            ui.painter().rect_filled(tile, CornerRadius::same(14), mp.bg);
+            ui.painter().rect_filled(tile, ui::CARD_RADIUS, mp.bg);
             ui.painter().rect_stroke(
                 tile,
-                CornerRadius::same(14),
+                ui::CARD_RADIUS,
                 Stroke::new(
                     if selected { 1.8 } else { 1.0 },
                     if selected { p.accent } else { p.border },
@@ -3432,7 +5316,7 @@ impl KtoolApp {
             );
             let stage = tile.shrink2(Vec2::new(12.0, 12.0));
             ui.painter()
-                .rect_filled(stage, CornerRadius::same(8), mp.card);
+                .rect_filled(stage, CornerRadius::same(4), mp.card);
             let center = Pos2::new(stage.center().x, stage.center().y);
             ui::paint_orb(ui.painter(), center, 14.0, &mp, false);
             ui::dashed_circle(
@@ -3501,7 +5385,7 @@ impl KtoolApp {
         egui::Frame::new()
             .fill(p.card)
             .stroke(Stroke::new(1.0, p.border_soft))
-            .corner_radius(CornerRadius::same(14))
+            .corner_radius(ui::CARD_RADIUS)
             .inner_margin(egui::Margin::same(13))
             .show(ui, |ui| {
                 ui.set_width(width - 26.0);
@@ -3568,7 +5452,7 @@ impl KtoolApp {
         egui::Frame::new()
             .fill(p.card)
             .stroke(Stroke::new(1.0, p.border_soft))
-            .corner_radius(CornerRadius::same(14))
+            .corner_radius(ui::CARD_RADIUS)
             .inner_margin(egui::Margin::same(13))
             .show(ui, |ui| {
                 ui.set_width(width - 26.0);
@@ -3612,7 +5496,7 @@ impl KtoolApp {
         egui::Frame::new()
             .fill(p.card)
             .stroke(Stroke::new(1.0, p.border_soft))
-            .corner_radius(CornerRadius::same(14))
+            .corner_radius(ui::CARD_RADIUS)
             .inner_margin(egui::Margin::same(14))
             .show(ui, |ui| {
                 ui.set_width(width - 28.0);

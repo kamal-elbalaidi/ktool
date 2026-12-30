@@ -62,7 +62,11 @@ fn process_image(op: Operation, path: &Path, settings: &JobSettings) -> Result<P
         .map_err(|e| e.to_string())?;
     let mut image = reader.decode().map_err(|e| e.to_string())?;
 
-    let format = if settings.format.is_image() {
+    // Compressing always re-encodes as JPEG: the quality setting only has an
+    // effect on lossy formats, and lossless ones would grow the file instead.
+    let format = if op == Operation::Compress {
+        OutputFormat::Jpeg
+    } else if settings.format.is_image() {
         settings.format
     } else {
         OutputFormat::Jpeg

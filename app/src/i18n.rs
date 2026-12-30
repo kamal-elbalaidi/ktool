@@ -89,8 +89,10 @@ const STRINGS: &[(&str, &str, &str, &str)] = &[
     ("action.move", "Pick a move", "Choisissez un geste", "اختر حركة"),
     ("action.drop_hint", "Drop files to begin", "Déposez des fichiers", "أفلت الملفات للبدء"),
     ("nav.studio", "Studio", "Studio", "الاستوديو"),
+    ("nav.print", "Print", "Imprimer", "طباعة"),
     ("nav.tools", "Tools", "Outils", "الأدوات"),
     ("nav.activity", "Activity", "Activité", "النشاط"),
+    ("nav.notifications", "Notifications", "Notifications", "الإشعارات"),
     ("nav.settings", "Settings", "Réglages", "الإعدادات"),
     ("nav.footer", "Private by design", "Privé par nature", "خاص بطبيعته"),
     (
@@ -408,6 +410,17 @@ const STRINGS: &[(&str, &str, &str, &str)] = &[
         "المظهر واللغة ومكان حفظ ملفاتك.",
     ),
     ("settings.appearance", "Appearance", "Apparence", "المظهر"),
+    ("settings.font", "Text size", "Taille du texte", "حجم الخط"),
+    (
+        "settings.font_note",
+        "Scales text and controls across Ktool.",
+        "Ajuste le texte et les contrôles dans Ktool.",
+        "يكبّر النصوص والعناصر في كل Ktool.",
+    ),
+    ("font.small", "Small", "Petit", "صغير"),
+    ("font.normal", "Normal", "Normal", "عادي"),
+    ("font.large", "Large", "Grand", "كبير"),
+    ("font.xlarge", "XL", "XL", "كبير جدًا"),
     ("settings.dark", "Dark", "Sombre", "داكن"),
     ("settings.light", "Light", "Clair", "فاتح"),
     ("settings.language", "Language", "Langue", "اللغة"),
@@ -488,6 +501,126 @@ const STRINGS: &[(&str, &str, &str, &str)] = &[
         "Vos fichiers ne quittent jamais votre ordinateur.",
         "ملفاتك لا تغادر جهازك أبدًا.",
     ),
+    ("print.title", "Print in one go.", "Imprimer d'un coup.", "اطبع كل شيء دفعة واحدة."),
+    (
+        "print.sub",
+        "PowerPoint, PDFs, images, text and code — printed in order.",
+        "PowerPoint, PDF, images, textes et code — imprimés dans l'ordre.",
+        "عروض PowerPoint وملفات PDF والصور والنصوص والأكواد — بالترتيب.",
+    ),
+    ("print.queue", "Print queue", "File d'impression", "قائمة الطباعة"),
+    (
+        "print.order_hint",
+        "Use the arrows to set the print order.",
+        "Utilisez les flèches pour définir l'ordre d'impression.",
+        "استخدم الأسهم لترتيب الطباعة.",
+    ),
+    ("print.empty_title", "Nothing to print yet", "Rien à imprimer pour l'instant", "لا شيء للطباعة بعد"),
+    (
+        "print.empty_sub",
+        "Add PowerPoint, PDF, image, text or code files and Ktool prints them one after another.",
+        "Ajoutez des fichiers PowerPoint, PDF, image, texte ou code et Ktool les imprime l'un après l'autre.",
+        "أضف ملفات PowerPoint أو PDF أو صورًا أو نصوصًا أو أكوادًا وسيطبعها Ktool واحدًا تلو الآخر.",
+    ),
+    ("print.add_title", "Add files to print", "Ajouter des fichiers à imprimer", "أضف ملفات للطباعة"),
+    ("print.working", "Printing", "Impression", "جارٍ الطباعة"),
+    ("print.done", "Printed", "Imprimé", "تمت الطباعة"),
+    ("print.failed", "Print failed", "Échec de l'impression", "فشلت الطباعة"),
+    ("print.sent", "Sent to the printer", "Envoyé à l'imprimante", "أُرسل إلى الطابعة"),
+    ("print.sent_to_printer", "Default printer", "Imprimante par défaut", "الطابعة الافتراضية"),
+    (
+        "print.unsupported",
+        "These files can't be printed",
+        "Ces fichiers ne peuvent pas être imprimés",
+        "لا يمكن طباعة هذه الملفات",
+    ),
+    ("print.cleared", "Print queue cleared", "File d'impression vidée", "تم مسح قائمة الطباعة"),
+    ("print.remove", "Remove from queue", "Retirer de la file", "إزالة من القائمة"),
+    ("print.move_up", "Print earlier", "Imprimer plus tôt", "تقديم في الترتيب"),
+    ("print.move_down", "Print later", "Imprimer plus tard", "تأخير في الترتيب"),
+    ("print.kind.presentation", "PowerPoint", "PowerPoint", "عرض تقديمي"),
+    ("print.kind.pdf", "PDF", "PDF", "PDF"),
+    ("print.kind.image", "Image", "Image", "صورة"),
+    ("print.kind.text", "Text & code", "Texte et code", "نص وكود"),
+    (
+        "print.note",
+        "Prints in list order to the selected printer",
+        "Impression dans l'ordre de la liste vers l'imprimante choisie",
+        "الطباعة بترتيب القائمة على الطابعة المختارة",
+    ),
+    ("print.printer", "Printer", "Imprimante", "الطابعة"),
+    (
+        "print.printer_default",
+        "System default",
+        "Imprimante par défaut",
+        "الطابعة الافتراضية",
+    ),
+    (
+        "print.printer_loading",
+        "Loading printers…",
+        "Chargement des imprimantes…",
+        "جارٍ تحميل الطابعات…",
+    ),
+    (
+        "print.printer_none",
+        "No printers found",
+        "Aucune imprimante trouvée",
+        "لم يتم العثور على طابعات",
+    ),
+    (
+        "print.printer_failed",
+        "Could not read the printer list",
+        "Impossible de lire la liste des imprimantes",
+        "تعذّرت قراءة قائمة الطابعات",
+    ),
+    (
+        "print.printer_refresh",
+        "Refresh list",
+        "Actualiser la liste",
+        "تحديث القائمة",
+    ),
+    (
+        "notif.title",
+        "Notifications",
+        "Notifications",
+        "الإشعارات",
+    ),
+    (
+        "notif.sub",
+        "Everything Ktool has reported, newest first.",
+        "Tout ce que Ktool a signalé, du plus récent au plus ancien.",
+        "كل ما أبلغك به Ktool، الأحدث أولًا.",
+    ),
+    (
+        "notif.empty_title",
+        "No notifications",
+        "Aucune notification",
+        "لا توجد إشعارات",
+    ),
+    (
+        "notif.empty_sub",
+        "Finished jobs, prints and errors will show up here.",
+        "Les tâches terminées, les impressions et les erreurs apparaîtront ici.",
+        "ستظهر هنا المهام المكتملة والطباعة والأخطاء.",
+    ),
+    (
+        "notif.clear",
+        "Clear all",
+        "Tout effacer",
+        "مسح الكل",
+    ),
+    (
+        "notif.unread",
+        "unread",
+        "non lues",
+        "غير مقروءة",
+    ),
+    (
+        "action.compress_note",
+        "Compression re-encodes pictures as JPEG using the quality above.",
+        "La compression ré-encode les images en JPEG avec la qualité ci-dessus.",
+        "الضغط يعيد ترميز الصور بصيغة JPEG وفق مستوى الجودة أعلاه.",
+    ),
 ];
 
 pub fn t(lang: Lang, key: &'static str) -> &'static str {
@@ -508,6 +641,21 @@ pub fn file_count(lang: Lang, n: usize) -> String {
         Lang::En => format!("{n} {}", plural(n, "file", "files")),
         Lang::Fr => format!("{n} fichier{}", if n == 1 { "" } else { "s" }),
         Lang::Ar => ar_files(n),
+    }
+}
+
+/// Label of the primary button in the Print view.
+pub fn print_cta(lang: Lang, n: usize) -> String {
+    match lang {
+        Lang::En => format!("Print {n} {}", plural(n, "file", "files")),
+        Lang::Fr => format!("Imprimer {n} fichier{}", if n == 1 { "" } else { "s" }),
+        Lang::Ar => match n {
+            0 => "طباعة".to_owned(),
+            1 => "طباعة ملف واحد".to_owned(),
+            2 => "طباعة ملفين".to_owned(),
+            3..=10 => format!("طباعة {n} ملفات"),
+            _ => format!("طباعة {n} ملفًا"),
+        },
     }
 }
 

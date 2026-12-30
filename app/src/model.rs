@@ -550,8 +550,10 @@ impl Tab {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum View {
     Studio,
+    Print,
     Tools,
     Activity,
+    Notifications,
     Settings,
 }
 
@@ -600,6 +602,34 @@ pub struct Prefs {
     pub rotate_deg: u16,
     #[serde(default)]
     pub angle: f32,
+    #[serde(default = "default_font_scale")]
+    pub font_scale: f32,
+    /// Printer chosen in the Print view; `None` follows the system default.
+    #[serde(default)]
+    pub printer: Option<String>,
+}
+
+fn default_font_scale() -> f32 {
+    1.0
+}
+
+/// The text-size choices offered in Settings (Small, Normal, Large, XL).
+pub const FONT_SCALES: [f32; 4] = [0.95, 1.0, 1.1, 1.2];
+
+/// Snaps a saved or newly picked scale to the closest offered step.
+pub fn snap_font_scale(value: f32) -> f32 {
+    if !value.is_finite() {
+        return 1.0;
+    }
+    FONT_SCALES
+        .into_iter()
+        .min_by(|a, b| {
+            (a - value)
+                .abs()
+                .partial_cmp(&(b - value).abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .unwrap_or(1.0)
 }
 
 fn default_pdf_image_format() -> OutputFormat {
@@ -646,8 +676,8 @@ impl Default for Prefs {
     fn default() -> Self {
         Self {
             lang: crate::i18n::Lang::En,
-            theme: ThemeMode::Dark,
-            accent: Accent::TealInk,
+            theme: ThemeMode::Light,
+            accent: Accent::Ultramarine,
             output_dir: String::new(),
             quality: 82,
             strip_metadata: true,
@@ -662,6 +692,8 @@ impl Default for Prefs {
             format_pdf_image: OutputFormat::Png,
             rotate_deg: 90,
             angle: 0.0,
+            font_scale: 1.0,
+            printer: None,
         }
     }
 }
@@ -778,5 +810,20 @@ fn demo(path: &str, name: &str, size: u64, kind: FileKind, detail: &str) -> File
         size,
         kind,
         detail: detail.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn font_scale_snaps_to_the_offered_steps() {
+        assert_eq!(snap_font_scale(1.0), 1.0);
+        assert_eq!(snap_font_scale(1.18), 1.2);
+        assert_eq!(snap_font_scale(1.07), 1.1);
+        assert_eq!(snap_font_scale(0.9), 0.95);
+        assert_eq!(snap_font_scale(3.0), 1.2);
+        assert_eq!(snap_font_scale(f32::NAN), 1.0);
     }
 }
