@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.kamal_elbalaidi.ktool</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Ktool</name>
+  <summary>Convert, compress and merge images, video, audio and documents</summary>
+  <description>
+    <p>
+      Ktool is a simple, private desktop studio for everyday file work.
+      Convert, resize and compress pictures, convert and merge video and audio,
+      organise PDFs, extract text, clean file metadata and print documents.
+    </p>
+    <p>
+      Everything runs on your own computer: files are never uploaded anywhere.
+    </p>
+  </description>
+  <developer_name>Kamal El Balaidi</developer_name>
+  <url type="homepage">https://github.com/kamal-elbalaidi/ktool</url>
+  <url type="bugtracker">https://github.com/kamal-elbalaidi/ktool/issues</url>
+  <launchable type="desktop-id">ktool.desktop</launchable>
+  <provides>
+    <binary>ktool</binary>
+  </provides>
+  <categories>
+    <category>Graphics</category>
+    <category>AudioVideo</category>
+    <category>Office</category>
+    <category>Utility</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="1.1.0" date="2026-12-31">
+      <description>
+        <p>First public release with Linux AppImage and Windows executable.</p>
+      </description>
+    </release>
+  </releases>
+</component>

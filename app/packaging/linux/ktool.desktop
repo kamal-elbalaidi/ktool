@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Ktool
+Comment=Convert, compress and merge images, video, audio and documents
+Exec=ktool %F
+Icon=ktool
+Terminal=false
+Categories=Graphics;AudioVideo;Office;Utility;
+Keywords=convert;compress;resize;merge;pdf;image;video;audio;documents;
+StartupNotify=true
+StartupWMClass=ktool

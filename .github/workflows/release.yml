@@ -1,0 +1,200 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: Linux AppImage (x86_64)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app -> target
+
+      - name: Install build and runtime test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config \
+            libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev \
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libgl1-mesa-dev libegl1-mesa-dev libgl1-mesa-dri \
+            librsvg2-bin xvfb wget file
+
+      - name: Read version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' app/Cargo.toml | head -n1)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "APPIMAGE=Ktool-${version}-x86_64.AppImage" >> "$GITHUB_ENV"
+
+      - name: Run tests
+        working-directory: app
+        run: cargo test --release --locked
+
+      - name: Build release binary
+        working-directory: app
+        run: cargo build --release --locked
+
+      - name: Package AppImage
+        run: |
+          set -euo pipefail
+          appdir="$RUNNER_TEMP/Ktool.AppDir"
+          mkdir -p "$appdir/usr/bin" \
+            "$appdir/usr/share/applications" \
+            "$appdir/usr/share/icons/hicolor/256x256/apps" \
+            "$appdir/usr/share/metainfo"
+
+          install -Dm755 app/target/release/ktool "$appdir/usr/bin/ktool"
+          rsvg-convert -w 256 -h 256 app/assets/ktool-icon.svg \
+            -o "$appdir/usr/share/icons/hicolor/256x256/apps/ktool.png"
+          cp "$appdir/usr/share/icons/hicolor/256x256/apps/ktool.png" "$appdir/ktool.png"
+          install -Dm644 app/packaging/linux/ktool.desktop "$appdir/ktool.desktop"
+          install -Dm644 app/packaging/linux/ktool.desktop \
+            "$appdir/usr/share/applications/ktool.desktop"
+          install -Dm644 app/packaging/linux/io.github.kamal_elbalaidi.ktool.metainfo.xml \
+            "$appdir/usr/share/metainfo/io.github.kamal_elbalaidi.ktool.metainfo.xml"
+
+          cat > "$appdir/AppRun" <<'EOF'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          export PATH="$HERE/usr/bin:$PATH"
+          exec "$HERE/usr/bin/ktool" "$@"
+          EOF
+          chmod +x "$appdir/AppRun"
+
+          wget -q -O "$RUNNER_TEMP/appimagetool.AppImage" \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x "$RUNNER_TEMP/appimagetool.AppImage"
+          (cd "$RUNNER_TEMP" && ./appimagetool.AppImage --appimage-extract > /dev/null)
+
+          mkdir -p dist
+          ARCH=x86_64 "$RUNNER_TEMP/squashfs-root/AppRun" --no-appstream \
+            "$appdir" "$GITHUB_WORKSPACE/dist/$APPIMAGE"
+          chmod +x "dist/$APPIMAGE"
+          file "dist/$APPIMAGE"
+          ls -lh dist
+
+      - name: Smoke-test the AppImage under Xvfb
+        run: |
+          set -euo pipefail
+          shot="$RUNNER_TEMP/ktool-smoke.png"
+          xvfb-run -a -s "-screen 0 1280x960x24" \
+            "./dist/$APPIMAGE" --appimage-extract-and-run \
+            --screenshot "$shot" --view studio --lang en --theme light
+          test -s "$shot"
+          echo "Screenshot: $(stat -c%s "$shot") bytes"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-appimage
+          path: dist/*.AppImage
+          if-no-files-found: error
+
+  windows:
+    name: Windows executable (x64)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app -> target
+
+      - name: Read version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' app/Cargo.toml | head -n1)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Build release executable
+        working-directory: app
+        env:
+          # Link the C runtime statically so the single .exe runs on a clean
+          # Windows machine without the Visual C++ redistributable.
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+
+      - name: Package executable
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp app/target/x86_64-pc-windows-msvc/release/ktool.exe \
+            "dist/Ktool-${VERSION}-windows-x64.exe"
+
+      - name: Check executable metadata
+        shell: pwsh
+        run: |
+          $file = Get-Item "dist/Ktool-$env:VERSION-windows-x64.exe"
+          $info = $file.VersionInfo
+          Write-Host "Size: $([math]::Round($file.Length / 1MB, 2)) MB"
+          Write-Host "Product: $($info.ProductName) $($info.ProductVersion)"
+          Write-Host "Description: $($info.FileDescription)"
+          if ($info.ProductName -ne "Ktool") { throw "Missing Ktool version resource" }
+          if ($info.FileVersion -notlike "$env:VERSION*") { throw "Version mismatch: $($info.FileVersion)" }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-exe
+          path: dist/*.exe
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Check tag against Cargo.toml
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' app/Cargo.toml | head -n1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
+            exit 1
+          fi
+
+      - name: Write checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum Ktool-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --title "Ktool ${GITHUB_REF_NAME#v}" \
+            --notes-file .github/RELEASE_NOTES.md \
+            --verify-tag
