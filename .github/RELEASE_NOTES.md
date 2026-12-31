@@ -1,16 +1,24 @@
-# Ktool 1.1.0
+# Ktool 1.1.1
 
-The first public release of Ktool: a compact, private desktop studio for
-images, video, audio, documents and printing. Everything runs locally.
+Ktool is a compact, private desktop studio for images, video, audio, documents
+and printing. Everything runs locally.
 
 ## Downloads
 
 | Platform | File |
 | --- | --- |
-| Linux (x86_64) | `Ktool-1.1.0-x86_64.AppImage` |
-| Windows (x64) | `Ktool-1.1.0-windows-x64.exe` |
+| Linux (x86_64) | `Ktool-1.1.1-x86_64.AppImage` |
+| Windows (x64) | `Ktool-1.1.1-windows-x64.exe` |
 
 `SHA256SUMS.txt` contains the checksums of both files.
+
+## What's new in 1.1.1
+
+- **New app icon** — the retro pixel-art Ktool badge now ships everywhere: in
+  the executable, the window and taskbar, the Linux desktop entry and the
+  AppImage. The Windows `.ico` includes seven sizes (16 to 256 px) and the
+  AppImage installs PNG icons from 32 to 512 px, so the icon stays crisp on
+  every dock, panel and display scale.
 
 ## Highlights
 
@@ -25,8 +33,8 @@ images, video, audio, documents and printing. Everything runs locally.
 - **Print centre** — queue PDFs, slides, images and text files and send them
   to any installed printer (Windows print service).
 - **Notifications** — every result is collected in the bell menu.
-- **New look** — a flat, calm Linux/Adwaita-style interface in light or dark
-  theme, English, French and Arabic (RTL), with four text sizes and six
+- **Look and feel** — a flat, calm Linux/Adwaita-style interface in light or
+  dark theme, English, French and Arabic (RTL), with four text sizes and six
   accent colours.
 - **Resizable window** — free resizing from 380×520 up to any size; the
   window remembers its last size and every view adapts to it.
@@ -34,8 +42,8 @@ images, video, audio, documents and printing. Everything runs locally.
 ## Running the AppImage
 
 ```sh
-chmod +x Ktool-1.1.0-x86_64.AppImage
-./Ktool-1.1.0-x86_64.AppImage
+chmod +x Ktool-1.1.1-x86_64.AppImage
+./Ktool-1.1.1-x86_64.AppImage
 ```
 
 If your distribution does not ship FUSE 2 (for example Ubuntu 24.04 without
@@ -43,6 +51,6 @@ If your distribution does not ship FUSE 2 (for example Ubuntu 24.04 without
 
 ## Running the Windows executable
 
-Download `Ktool-1.1.0-windows-x64.exe` and double-click it. No installer is
+Download `Ktool-1.1.1-windows-x64.exe` and double-click it. No installer is
 needed. The build is not code-signed, so Windows SmartScreen may ask you to
 confirm: choose **More info → Run anyway**.

@@ -30,6 +30,12 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.1.1" date="2026-12-31">
+      <description>
+        <p>New pixel-art Ktool app icon for the window, executable and AppImage.</p>
+        <p>Linux builds now install the icon at 32 to 512 pixels.</p>
+      </description>
+    </release>
     <release version="1.1.0" date="2026-12-31">
       <description>
         <p>First public release with Linux AppImage and Windows executable.</p>
