@@ -607,7 +607,17 @@ pub struct Prefs {
     /// Printer chosen in the Print view; `None` follows the system default.
     #[serde(default)]
     pub printer: Option<String>,
+    /// Last inner window size, in native logical points, restored on launch.
+    #[serde(default)]
+    pub window_size: Option<[u32; 2]>,
 }
+
+/// Default window size, in native logical points.
+pub const DEFAULT_WINDOW: [f32; 2] = [480.0, 700.0];
+
+/// Smallest window Ktool lays out for, in native logical points. The header
+/// bar (brand, five tabs, bell) and every view still fit at this size.
+pub const MIN_WINDOW: [f32; 2] = [380.0, 520.0];
 
 fn default_font_scale() -> f32 {
     1.0
@@ -694,6 +704,7 @@ impl Default for Prefs {
             angle: 0.0,
             font_scale: 1.0,
             printer: None,
+            window_size: None,
         }
     }
 }

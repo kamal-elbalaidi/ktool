@@ -34,16 +34,26 @@ pub struct Launch {
     pub empty: bool,
     /// Text / UI scale override, used when checking larger font sizes.
     pub font_scale: Option<f32>,
+    /// Window size override for screenshot runs, in logical points.
+    pub size: Option<[f32; 2]>,
 }
 
 fn main() -> eframe::Result {
     let launch = parse_args();
     let screenshot = launch.shot.is_some();
 
+    // Ktool's window is freely resizable; the size chosen on the previous run
+    // is restored from settings.json (clamped to the minimum supported size).
+    let start_size = if screenshot {
+        launch.size.unwrap_or(model::DEFAULT_WINDOW)
+    } else {
+        app::initial_window_size()
+    };
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([480.0, 700.0])
-        .with_resizable(false)
-        .with_maximize_button(false)
+        .with_inner_size(start_size)
+        .with_min_inner_size(model::MIN_WINDOW)
+        .with_resizable(true)
+        .with_maximize_button(true)
         .with_title("Ktool")
         .with_icon(app_icon());
 
@@ -55,10 +65,10 @@ fn main() -> eframe::Result {
         }
     }
 
-    // Ktool keeps its settings (including the text size) in settings.json. egui's
-    // own memory is not persisted, and the session file is cleared on every
-    // launch: a stored zoom factor or window size would make the fixed 480×700
-    // window open at a different physical size on the next start.
+    // Ktool keeps its settings (including the text size and window size) in
+    // settings.json. egui's own memory is not persisted, and the session file
+    // is cleared on every launch so a stale zoom factor cannot leak between
+    // versions.
     let session_path = dirs::config_dir().map(|dir| {
         let dir = dir.join("Ktool");
         let _ = std::fs::create_dir_all(&dir);
@@ -83,8 +93,8 @@ fn main() -> eframe::Result {
         native_options,
         Box::new(move |cc| {
             install_fonts(&cc.egui_ctx);
-            let mode = launch.theme.unwrap_or(ThemeMode::Dark);
-            let accent = launch.accent.unwrap_or(Accent::TealInk);
+            let mode = launch.theme.unwrap_or(ThemeMode::Light);
+            let accent = launch.accent.unwrap_or(Accent::Ultramarine);
             theme::apply(&cc.egui_ctx, mode, accent);
             Ok(Box::new(app::KtoolApp::new(cc, launch)))
         }),
@@ -183,6 +193,20 @@ where
             "--font-scale" => {
                 if let Some(value) = args.next() {
                     launch.font_scale = value.parse::<f32>().ok();
+                }
+            }
+            "--size" => {
+                if let Some(value) = args.next() {
+                    let lower = value.to_lowercase();
+                    let mut parts = lower.split(['x', '×']);
+                    let w = parts.next().and_then(|v| v.parse::<f32>().ok());
+                    let h = parts.next().and_then(|v| v.parse::<f32>().ok());
+                    if let (Some(w), Some(h)) = (w, h) {
+                        launch.size = Some([
+                            w.clamp(model::MIN_WINDOW[0], 7680.0),
+                            h.clamp(model::MIN_WINDOW[1], 7680.0),
+                        ]);
+                    }
                 }
             }
             "--format" | "--out-format" => {

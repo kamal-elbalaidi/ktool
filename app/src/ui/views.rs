@@ -2,8 +2,9 @@
 //!
 //! Ktool paints its chrome by hand so the ring, the orb and the tray panel
 //! stay consistent across light/dark palettes and right-to-left layouts.
-//! Button-like controls use crisp 2px corners through [`ui::BUTTON_RADIUS`];
-//! larger rounded corners are kept for cards, sheets and the stage.
+//! Button-like controls use restrained 6px corners through [`ui::BUTTON_RADIUS`];
+//! cards share [`ui::CARD_RADIUS`] and sheets [`ui::SHEET_RADIUS`]. Nothing
+//! glows or floats: flat fills and hairline borders, in the manner of GNOME apps.
 
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind,
@@ -3800,7 +3801,7 @@ impl KtoolApp {
         );
 
         // Printer list, floating above the selector so it never runs off the
-        // bottom of the fixed-size window.
+        // bottom of the window.
         if let Some(sel) = selector_rect {
             if self.printer_menu_open && !self.printing {
                 let p = self.palette;

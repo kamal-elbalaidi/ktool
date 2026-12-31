@@ -11,7 +11,7 @@ use eframe::egui;
 use crate::i18n::{self, Lang};
 use crate::model::{
     demo_files, snap_font_scale, FileItem, FileKind, JobSettings, LogEntry, Operation,
-    OutputFormat, Prefs, ResizeSettings, Tab, TextFormat, View,
+    OutputFormat, Prefs, ResizeSettings, Tab, TextFormat, View, DEFAULT_WINDOW, MIN_WINDOW,
 };
 use crate::ops::print::{self, PrintKind};
 use crate::ops::{self, JobOutcome};
@@ -172,6 +172,8 @@ pub struct KtoolApp {
     pub toast: Option<(String, f64, bool)>,
     /// Text / UI scale chosen in Settings, applied as egui's zoom factor.
     pub font_scale: f32,
+    /// Last inner window size in native logical points, saved to settings.
+    window_size: [u32; 2],
     pub print_queue: Vec<PrintItem>,
     pub printing: bool,
     pub print_progress: Option<(usize, usize, String)>,
@@ -281,6 +283,19 @@ impl KtoolApp {
             log: Vec::new(),
             toast: None,
             font_scale,
+            window_size: if screenshot {
+                [DEFAULT_WINDOW[0] as u32, DEFAULT_WINDOW[1] as u32]
+            } else {
+                prefs.window_size.map_or(
+                    [DEFAULT_WINDOW[0] as u32, DEFAULT_WINDOW[1] as u32],
+                    |[w, h]| {
+                        [
+                            w.max(MIN_WINDOW[0] as u32),
+                            h.max(MIN_WINDOW[1] as u32),
+                        ]
+                    },
+                )
+            },
             print_queue: Vec::new(),
             printing: false,
             print_progress: None,
@@ -1348,6 +1363,7 @@ impl KtoolApp {
             angle: self.angle,
             font_scale: self.font_scale,
             printer: self.printer_choice.clone(),
+            window_size: Some(self.window_size),
         };
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -1396,9 +1412,9 @@ impl KtoolApp {
 }
 
 impl eframe::App for KtoolApp {
-    /// Ktool's own settings live in `settings.json`; egui's memory (notably the
-    /// zoom factor) is kept out of the session file so the fixed window size
-    /// stays the same on every launch.
+    /// Ktool's own settings (including the text scale and window size) live in
+    /// `settings.json`; egui's memory is kept out of the session file so a
+    /// stale zoom factor cannot leak between launches.
     fn persist_egui_memory(&self) -> bool {
         false
     }
@@ -1407,6 +1423,15 @@ impl eframe::App for KtoolApp {
         let ctx = ui.ctx().clone();
         if (ctx.zoom_factor() - self.font_scale).abs() > 0.001 {
             ctx.set_zoom_factor(self.font_scale);
+        }
+        if self.shot.is_none() {
+            // Keep the minimum window size in egui points so the layout never
+            // gets narrower than it can handle at a larger text scale.
+            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(
+                MIN_WINDOW[0],
+                MIN_WINDOW[1],
+            )));
+            self.track_window_size(&ctx);
         }
         self.poll_jobs(&ctx);
         self.poll_print(&ctx);
@@ -1455,6 +1480,55 @@ fn load_logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
         .to_rgba8();
     let color = egui::ColorImage::from_rgba_unmultiplied([128, 128], resized.as_raw());
     Some(ctx.load_texture("ktool_logo", color, egui::TextureOptions::LINEAR))
+}
+
+/// Window size restored at launch: the last saved size clamped to what the
+/// layout supports, or the 480×700 default on a first run.
+pub fn initial_window_size() -> [f32; 2] {
+    match load_prefs().window_size {
+        Some([w, h]) => [
+            (w as f32).clamp(MIN_WINDOW[0], 7680.0),
+            (h as f32).clamp(MIN_WINDOW[1], 7680.0),
+        ],
+        None => DEFAULT_WINDOW,
+    }
+}
+
+impl KtoolApp {
+    /// Remembers the size the person drags the window to, once the drag has
+    /// settled, in native logical points (egui's zoom factor is divided out so
+    /// the same physical size returns on the next launch).
+    fn track_window_size(&mut self, ctx: &egui::Context) {
+        let (rect, maximized, fullscreen, pointer_down) = ctx.input(|input| {
+            let vp = input.viewport();
+            (
+                vp.inner_rect,
+                vp.maximized == Some(true),
+                vp.fullscreen == Some(true),
+                input.pointer.any_down(),
+            )
+        });
+        if maximized || fullscreen || pointer_down {
+            return;
+        }
+        let Some(rect) = rect else {
+            return;
+        };
+        let zoom = ctx.zoom_factor().max(0.1);
+        let w = (rect.width() * zoom).round() as u32;
+        let h = (rect.height() * zoom).round() as u32;
+        let size = [
+            w.clamp(MIN_WINDOW[0] as u32, 7680),
+            h.clamp(MIN_WINDOW[1] as u32, 7680),
+        ];
+        if w >= MIN_WINDOW[0] as u32
+            && h >= MIN_WINDOW[1] as u32
+            && self.window_size != size
+        {
+            self.window_size = size;
+            self.save_prefs();
+        }
+    }
 }
 
 fn prefs_path() -> Option<PathBuf> {
