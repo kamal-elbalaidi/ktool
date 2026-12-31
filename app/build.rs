@@ -192,6 +192,28 @@ fn find_rc() -> Option<PathBuf> {
             }
         }
     }
+    // The resource compiler ships with the Windows SDK, not with MSVC itself.
+    // CI images install the SDK under Windows Kits\10\bin\<version>\<arch>.
+    for kits in [r"C:\Program Files (x86)\Windows Kits\10\bin", r"C:\Program Files\Windows Kits\10\bin"] {
+        let Ok(entries) = std::fs::read_dir(kits) else {
+            continue;
+        };
+        let mut versions: Vec<PathBuf> = entries
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| path.is_dir())
+            .collect();
+        versions.sort();
+        versions.reverse();
+        for version in versions {
+            for arch in ["x64", "x86"] {
+                let candidate = version.join(arch).join("rc.exe");
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    // Last resort: the Visual Studio installer may know where the SDK lives.
     for program_files in [r"C:\Program Files (x86)", r"C:\Program Files"] {
         let vswhere = Path::new(program_files)
             .join("Microsoft Visual Studio")
